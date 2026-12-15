@@ -14,12 +14,28 @@ android {
         // Android 10+ (targetSdk 29+) enforces W^X which blocks this via SELinux.
         // Termux (F-Droid) uses the same approach.
         targetSdk = 28
-        versionCode = 2
-        versionName = "0.1.1"
+        // CI passes the run number so every build is a newer version.
+        val build = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+        versionCode = 100 + build
+        versionName = "ollama-$build"
+    }
+
+    // One fixed key for every build, so new APKs install over old ones.
+    signingConfigs {
+        create("anyclaw") {
+            storeFile = file("anyclaw.keystore")
+            storePassword = "anyclaw123"
+            keyAlias = "anyclaw"
+            keyPassword = "anyclaw123"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("anyclaw")
+        }
         release {
+            signingConfig = signingConfigs.getByName("anyclaw")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
