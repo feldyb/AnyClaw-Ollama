@@ -1,0 +1,10 @@
+node_modules/
+openclaw-android/dist/
+openclaw-android/dist-cli/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/server-bundle/
+android/app/src/main/assets/bootstrap-*.zip
+*.apk

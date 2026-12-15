@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Modele locale</title>
+<style>
+  :root { --bg:#f8fafc; --card:#fff; --fg:#0f172a; --mut:#64748b; --line:#e2e8f0; --acc:#0f766e; --warn:#b45309; --bad:#b91c1c; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0b1220; --card:#111a2e; --fg:#e2e8f0; --mut:#94a3b8; --line:#1e293b; --acc:#2dd4bf; --warn:#fbbf24; --bad:#f87171; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.4 system-ui, sans-serif; }
+  header { position:sticky; top:0; background:var(--bg); padding:14px 16px 8px; border-bottom:1px solid var(--line); z-index:2; }
+  header h1 { margin:0; font-size:20px; display:flex; justify-content:space-between; align-items:center; }
+  header .sub { color:var(--mut); font-size:13px; margin-top:4px; }
+  main { padding:12px 16px 40px; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--mut); margin:20px 0 8px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:10px; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+  .name { font-weight:600; word-break:break-all; }
+  .meta { color:var(--mut); font-size:13px; }
+  .desc { font-size:13px; margin-top:4px; }
+  .tag { display:inline-block; font-size:11px; padding:1px 7px; border-radius:10px; border:1px solid var(--line); color:var(--mut); margin-right:4px; }
+  .tag.rec { color:var(--acc); border-color:var(--acc); }
+  .tag.heavy { color:var(--warn); border-color:var(--warn); }
+  button { font:inherit; font-size:14px; border-radius:9px; border:1px solid var(--line); background:var(--card); color:var(--fg); padding:7px 12px; }
+  button.pri { background:var(--acc); border-color:var(--acc); color:#fff; }
+  @media (prefers-color-scheme: dark) { button.pri { color:#042f2e; } }
+  button.danger { color:var(--bad); }
+  button:disabled { opacity:.5; }
+  .btns { display:flex; gap:6px; flex-shrink:0; }
+  .bar { height:6px; background:var(--line); border-radius:3px; margin-top:8px; overflow:hidden; }
+  .bar > div { height:100%; width:0; background:var(--acc); transition:width .3s; }
+  .active { border-color:var(--acc); box-shadow:0 0 0 1px var(--acc) inset; }
+  .log { font:12px ui-monospace, monospace; white-space:pre-wrap; max-height:140px; overflow:auto; color:var(--mut); margin-top:8px; }
+  .err { color:var(--bad); font-size:13px; margin-top:6px; }
+  input, select { font:inherit; padding:8px; border-radius:9px; border:1px solid var(--line); background:var(--card); color:var(--fg); }
+  input { flex:1; min-width:0; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Modele locale <button onclick="Native.close()">Închide</button></h1>
+  <div class="sub" id="sub">Se încarcă…</div>
+</header>
+<main>
+  <div id="engine" class="card hidden">
+    <div class="name">Motorul Ollama</div>
+    <div class="desc" id="engineText"></div>
+    <div style="margin-top:10px"><button class="pri" id="engineBtn" onclick="startEngine()">Instalează și pornește</button></div>
+    <div class="log" id="engineLog"></div>
+  </div>
+  <div id="toast" class="err hidden"></div>
+
+  <h2>Instalate</h2>
+  <div id="installed"><div class="meta">—</div></div>
+
+  <div class="card">
+    <div class="row" style="gap:8px">
+      <span class="meta">Context:</span>
+      <select id="ctx">
+        <option value="4096">4096 (puțină memorie)</option>
+        <option value="8192">8192 (recomandat)</option>
+        <option value="16384">16384</option>
+        <option value="32768">32768 (doar modele mici)</option>
+      </select>
+    </div>
+  </div>
+
+  <h2>Catalog pentru coding și agenți</h2>
+  <div id="catalog"></div>
+
+  <h2>Alt model din ollama.com/library</h2>
+  <div class="card">
+    <div class="row"><input id="custom" placeholder="ex. qwen2.5-coder:7b" autocapitalize="off"><button class="pri" onclick="pullCustom()">Descarcă</button></div>
+  </div>
+
+  <h2>Avansat</h2>
+  <div class="card">
+    <div class="desc">Ollama pe alt calculator din Wi-Fi, sau revenire la OpenAI.</div>
+    <div style="margin-top:8px"><button onclick="Native.advanced()">Setări avansate</button></div>
+  </div>
+</main>
+
+<script>
+// Approximate download sizes (Q4). "ram" = minimum total phone RAM that runs it comfortably.
+const CATALOG = [
+  { id:'qwen2.5-coder:1.5b', size:1.0, ram:4,  tags:['rec','coding'], d:'Rapid, bun pentru completare și scripturi mici.' },
+  { id:'qwen2.5-coder:3b',   size:1.9, ram:6,  tags:['rec','coding'], d:'Cel mai bun echilibru pe telefon pentru cod.' },
+  { id:'qwen3:4b',           size:2.5, ram:8,  tags:['rec','agent'],  d:'Bun la apeluri de unelte – potrivit pentru agenți (OpenClaw).' },
+  { id:'qwen3:1.7b',         size:1.4, ram:4,  tags:['agent'],        d:'Agent mic, rapid, cu suport pentru unelte.' },
+  { id:'llama3.2:3b',        size:2.0, ram:6,  tags:['agent'],        d:'General, suportă unelte.' },
+  { id:'gemma3:4b',          size:3.3, ram:8,  tags:['general'],      d:'General, explicații bune; fără unelte în Ollama.' },
+  { id:'phi4-mini',          size:2.5, ram:8,  tags:['coding'],       d:'Raționament și cod, de la Microsoft.' },
+  { id:'deepseek-coder:1.3b',size:0.8, ram:4,  tags:['coding'],       d:'Foarte mic, doar completare de cod.' },
+  { id:'qwen2.5-coder:7b',   size:4.7, ram:12, tags:['coding','heavy'], d:'Mult mai bun, dar lent pe telefon. Doar cu 12 GB RAM.' },
+];
+
+let S = null;            // last state from Native
+let pulling = null;      // model id currently downloading
+
+const $ = (id) => document.getElementById(id);
+const gb = (b) => (b / 1073741824).toFixed(1) + ' GB';
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+window.AC = {
+  onState(s) { S = s; render(); },
+  onLog(o) { const l = $('engineLog'); l.textContent += o.line + '\n'; l.scrollTop = l.scrollHeight; },
+  onError(o) { toast(o.message); setBusy(false); },
+  onPull(p) {
+    const pct = p.total ? Math.round(100 * p.completed / p.total) : 0;
+    const el = document.querySelector(`[data-pull="${CSS.escape(p.model)}"]`);
+    if (el) {
+      el.querySelector('.bar > div').style.width = pct + '%';
+      el.querySelector('.pmeta').textContent = p.total ? `${p.status} · ${pct}% · ${gb(p.completed)} / ${gb(p.total)}` : p.status;
+    }
+  },
+  onPullDone(o) {
+    pulling = null;
+    if (o.error) toast(`${o.model}: ${o.error}`);
+    render();
+  },
+};
+
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.remove('hidden'); setTimeout(() => t.classList.add('hidden'), 8000); }
+function setBusy(b) { $('engineBtn').disabled = b; $('engineBtn').textContent = b ? 'Lucrez…' : 'Instalează și pornește'; }
+function startEngine() { $('engineLog').textContent = ''; setBusy(true); Native.startEngine(); }
+function ctxVal() { return parseInt($('ctx').value, 10); }
+
+function pull(id) {
+  if (pulling) { toast('Așteaptă să se termine descărcarea curentă.'); return; }
+  if (!S || !S.serverUp) { toast('Pornește întâi motorul Ollama.'); return; }
+  pulling = id; render(); Native.pull(id);
+}
+function pullCustom() { const v = $('custom').value.trim(); if (v) pull(v); }
+function remove(id) { if (confirm(`Ștergi ${id}? Va trebui descărcat din nou.`)) Native.remove(id); }
+function activate(id) { Native.activate(id, ctxVal()); }
+
+function render() {
+  if (!S) return;
+  const ram = S.ramGb;
+  $('sub').textContent = `Telefon: ${ram.toFixed(1)} GB RAM · Ollama ${S.builtIn ? 'integrat' : 'extern (' + S.url + ')'}: ` +
+    (S.serverUp ? 'pornit' : 'oprit') + (S.activeModel ? ` · activ: ${S.activeModel}` : '');
+
+  // context selector
+  const sel = $('ctx');
+  if (!sel.dataset.init) { sel.value = String(S.ctx || 8192); if (!sel.value) sel.value = '8192'; sel.dataset.init = 1; }
+
+  // engine card
+  const eng = $('engine');
+  if (S.serverUp) eng.classList.add('hidden');
+  else {
+    eng.classList.remove('hidden');
+    $('engineText').textContent = S.builtIn
+      ? (S.engineInstalled ? 'Ollama e instalat, dar oprit.' : 'Ollama nu e instalat încă (~40 MB descărcare, o singură dată).')
+      : `Nu răspunde Ollama de la ${S.url}. Poți folosi motorul integrat în aplicație.`;
+    $('engineBtn').textContent = S.builtIn && S.engineInstalled ? 'Pornește Ollama' : (S.builtIn ? 'Instalează și pornește' : 'Folosește motorul integrat');
+  }
+
+  // installed list
+  const inst = S.installed || [];
+  const names = new Set(inst.map(m => m.name));
+  const has = (id) => names.has(id) || names.has(id + ':latest');
+  $('installed').innerHTML = !S.serverUp ? '<div class="meta">Pornește motorul ca să vezi modelele.</div>'
+    : inst.length === 0 ? '<div class="meta">Niciun model încă. Alege unul din catalog.</div>'
+    : inst.map(m => {
+        const act = S.activeModel && (m.name === S.activeModel || m.name === S.activeModel + ':latest');
+        return `<div class="card ${act ? 'active' : ''}"><div class="row">
+          <div><div class="name">${esc(m.name)}</div><div class="meta">${gb(m.size)}${act ? ' · ACTIV' : ''}</div></div>
+          <div class="btns">${act ? '' : `<button class="pri" onclick="activate('${esc(m.name)}')">Activează</button>`}
+          <button class="danger" onclick="remove('${esc(m.name)}')">Șterge</button></div></div></div>`;
+      }).join('');
+
+  // catalog
+  $('catalog').innerHTML = CATALOG.map(m => {
+    const fits = ram + 0.6 >= m.ram;
+    const tags = m.tags.map(t => `<span class="tag ${t === 'rec' ? 'rec' : t === 'heavy' ? 'heavy' : ''}">${{rec:'recomandat',coding:'coding',agent:'agent',general:'general',heavy:'greu'}[t]}</span>`).join('');
+    const installed = has(m.id);
+    const isPulling = pulling === m.id;
+    const btn = installed ? `<button class="pri" onclick="activate('${m.id}')">Activează</button>`
+      : isPulling ? `<button onclick="Native.cancelPull()">Oprește</button>`
+      : `<button ${fits ? 'class="pri"' : ''} onclick="pull('${m.id}')">Descarcă</button>`;
+    return `<div class="card" data-pull="${m.id}"><div class="row">
+      <div><div class="name">${m.id}</div><div class="meta">~${m.size} GB · min. ${m.ram} GB RAM${installed ? ' · instalat' : ''}</div></div>
+      <div class="btns">${btn}</div></div>
+      <div class="desc">${tags} ${m.d}${fits ? '' : ' <span style="color:var(--warn)">Prea mare pentru RAM-ul telefonului.</span>'}</div>
+      <div class="${isPulling ? '' : 'hidden'}"><div class="bar"><div></div></div><div class="meta pmeta">Pornesc descărcarea…</div></div>
+    </div>`;
+  }).join('');
+
+  // custom pull progress (model not in catalog)
+  if (pulling && !CATALOG.some(m => m.id === pulling)) {
+    $('catalog').insertAdjacentHTML('afterbegin', `<div class="card" data-pull="${esc(pulling)}"><div class="row"><div class="name">${esc(pulling)}</div>
+      <button onclick="Native.cancelPull()">Oprește</button></div><div class="bar"><div></div></div><div class="meta pmeta">Pornesc descărcarea…</div></div>`);
+  }
+}
+
+Native.refresh();
+</script>
+</body>
+</html>
