@@ -8,3 +8,4 @@ android/local.properties
 android/app/src/main/assets/server-bundle/
 android/app/src/main/assets/bootstrap-*.zip
 *.apk
+android/app/src/main/assets/codex/

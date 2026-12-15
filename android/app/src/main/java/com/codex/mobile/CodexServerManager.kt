@@ -89,6 +89,10 @@ class CodexServerManager(private val context: Context) {
         return File(paths.prefixDir, "bin/proot").exists()
     }
 
+    /** Diagnostic line for the setup log: does node actually run here? */
+    fun nodeDiagnostics(): String =
+        runCapture("node -v 2>&1; node -e \"console.log('npm:'+require('fs').existsSync(process.execPath+'/../../lib/node_modules/npm/bin/npm-cli.js'))\" 2>&1")
+
     fun isNodeInstalled(): Boolean {
         val paths = BootstrapInstaller.getPaths(context)
         return File(paths.prefixDir, "bin/node").exists()
@@ -981,9 +985,14 @@ H3
         val prefix = paths.prefixDir
         val npmCli = "$prefix/lib/node_modules/npm/bin/npm-cli.js"
 
-        onProgress("Installing Codex CLI…")
+        if (installFromBundledTgz("codex/codex-js.tgz", "$prefix/lib/node_modules/@openai/codex", onProgress)) {
+            ensureCodexWrapperScript()
+            if (isCodexInstalled()) return true
+        }
+
+        onProgress("Installing Codex CLI (npm)…")
         val codexCode = runInPrefix(
-            "node $npmCli install -g @openai/codex 2>&1",
+            "node $npmCli install -g --ignore-scripts --omit=optional --no-audit --no-fund @openai/codex@$CODEX_VERSION 2>&1",
             onOutput = { onProgress(it) },
         )
         if (codexCode != 0) {
@@ -993,6 +1002,31 @@ H3
 
         ensureCodexWrapperScript()
         return isCodexInstalled()
+    }
+
+    /**
+     * Extract an npm tarball shipped in APK assets (built by CI with `npm pack`)
+     * into [targetDir], stripping the leading "package/" folder. Returns false
+     * if the asset is absent or extraction fails.
+     */
+    private fun installFromBundledTgz(asset: String, targetDir: String, onProgress: (String) -> Unit): Boolean {
+        val paths = BootstrapInstaller.getPaths(context)
+        val tmp = File(paths.prefixDir, "tmp/${File(asset).name}")
+        try {
+            onProgress("Instalez din APK: $asset")
+            context.assets.open(asset).use { input -> tmp.outputStream().use { input.copyTo(it) } }
+        } catch (e: Exception) {
+            Log.i(TAG, "No bundled $asset: ${e.message}")
+            return false
+        }
+        val code = runInPrefix(
+            "rm -rf \"$targetDir\" && mkdir -p \"$targetDir\" && " +
+                "tar xzf \"${tmp.absolutePath}\" -C \"$targetDir\" --strip-components=1 2>&1",
+            onOutput = onProgress,
+        )
+        tmp.delete()
+        Log.i(TAG, "Extract $asset -> $targetDir exit=$code")
+        return code == 0
     }
 
     fun ensureCodexWrapperScript() {
@@ -1047,6 +1081,11 @@ WEOF
         val paths = BootstrapInstaller.getPaths(context)
         val prefix = paths.prefixDir
         val targetPkg = "$prefix/lib/node_modules/@openai/codex-linux-arm64"
+
+        if (installFromBundledTgz("codex/codex-arm64.tgz", targetPkg, onProgress)) {
+            runInPrefix("chmod 700 \"$targetPkg/vendor/aarch64-unknown-linux-musl/codex/codex\" $targetPkg/vendor/aarch64-unknown-linux-musl/path/* 2>/dev/null; true")
+            if (isPlatformBinaryInstalled()) return true
+        }
 
         onProgress("Downloading Codex native binary…")
 

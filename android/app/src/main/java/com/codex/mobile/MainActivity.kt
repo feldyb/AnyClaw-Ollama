@@ -68,6 +68,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // Last lines of setup output, shown in the error dialog for diagnosis.
+    private val logTail = java.util.ArrayDeque<String>()
+    private fun remember(line: String) = synchronized(logTail) {
+        if (line.isBlank()) return@synchronized
+        logTail.addLast(line.take(200))
+        while (logTail.size > 25) logTail.removeFirst()
+    }
+
     private fun openModels() = modelsLauncher.launch(Intent(this, ModelsActivity::class.java))
 
     /** Called from the setup thread: open the models screen and wait for it. */
@@ -212,7 +220,7 @@ class MainActivity : AppCompatActivity() {
                 throw RuntimeException("Failed to install Node.js")
             }
         }
-        updateStatus("Node.js ready")
+        updateStatus("Node.js ready", serverManager.nodeDiagnostics().replace('\n', ' '))
 
         // Step 2b: Install Python
         if (!serverManager.isPythonInstalled()) {
@@ -424,9 +432,17 @@ class MainActivity : AppCompatActivity() {
     // ── UI helpers ──────────────────────────────────────────────────────────
 
     private fun showError(message: String) {
+        val tail = synchronized(logTail) { logTail.joinToString("\n") }
+        val text = TextView(this).apply {
+            setTextIsSelectable(true)
+            textSize = 12f
+            val pad = (20 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad / 2, pad, 0)
+            setText(if (tail.isBlank()) message else "$message\n\n── Jurnal (ultimele linii) ──\n$tail")
+        }
         AlertDialog.Builder(this)
             .setTitle(R.string.error_title)
-            .setMessage(message)
+            .setView(android.widget.ScrollView(this).apply { addView(text) })
             .setPositiveButton(R.string.retry) { _, _ ->
                 startSetupFlow()
             }
@@ -455,10 +471,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateStatus(text: String, detail: String? = null) {
+        remember(if (detail != null) "$text — $detail" else text)
         runOnUiThread { setStatus(text, detail) }
     }
 
     private fun updateDetail(text: String) {
+        remember(text)
         runOnUiThread {
             statusDetail.text = text
             statusDetail.visibility = View.VISIBLE

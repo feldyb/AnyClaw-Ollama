@@ -40,6 +40,15 @@ jobs:
           cp openclaw-android/package.json "$B/package.json"
           (cd "$B" && npm install --omit=dev --ignore-scripts --no-audit --no-fund)
 
+      - name: Bundle Codex CLI (JS + arm64 binary) into APK assets
+        run: |
+          D=android/app/src/main/assets/codex
+          mkdir -p "$D" && cd "$D"
+          npm pack @openai/codex@0.104.0 @openai/codex@0.104.0-linux-arm64
+          mv openai-codex-0.104.0.tgz codex-js.tgz
+          mv openai-codex-0.104.0-linux-arm64.tgz codex-arm64.tgz
+          ls -la
+
       - name: Download Termux bootstrap
         run: bash android/scripts/download-bootstrap.sh
 
