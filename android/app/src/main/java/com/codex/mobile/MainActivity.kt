@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.InputType
 import android.util.Log
 import android.view.View
 import android.webkit.ConsoleMessage
@@ -13,21 +14,29 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
-import android.text.InputType
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONObject
 
+/**
+ * Setup installs the Linux environment once, then shows the AnyClaw home
+ * screen (assets/dashboard). Each agent (Codex, OpenClaw) is started from its
+ * card with a provider chosen at Start time: Ollama (local), OpenAI account,
+ * OpenAI API key or OpenRouter. No sign-in is required unless the chosen
+ * provider needs one.
+ */
 class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "CodexMainActivity"
+        private const val DASHBOARD_URL = "file:///android_asset/dashboard/index.html"
+        private const val TERMINAL_URL = "file:///android_asset/terminal/index.html"
+        private const val PREFS = "anyclaw_setup"
     }
 
     private lateinit var webView: WebView
@@ -37,54 +46,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var serverManager: CodexServerManager
 
-    // Models screen; the setup thread may wait on it (first run / missing model).
-    private val modelsLock = Object()
-    @Volatile private var modelsWaiting = false
-    @Volatile private var modelsResult: String? = null
+    @Volatile private var setupDone = false
+    @Volatile private var busyAgent: String? = null
+    @Volatile private var terminalProc: Process? = null
+
     private val modelsLauncher = registerForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+        ActivityResultContracts.StartActivityForResult()
     ) { res ->
-        val r = res.data?.getStringExtra(ModelsActivity.EXTRA_RESULT)
-        if (modelsWaiting) {
-            if (r == ModelsActivity.RESULT_ADVANCED) {
-                showModelSettingsDialog(cancelable = false) { releaseModelsWait(ModelsActivity.RESULT_ACTIVATED) }
-            } else {
-                releaseModelsWait(r)
-            }
-            return@registerForActivityResult
-        }
-        when (r) {
-            ModelsActivity.RESULT_ACTIVATED -> restartWithNewSettings()
-            ModelsActivity.RESULT_ADVANCED ->
-                showModelSettingsDialog(cancelable = true) { restartWithNewSettings() }
+        when (res.data?.getStringExtra(ModelsActivity.EXTRA_RESULT)) {
+            ModelsActivity.RESULT_ADVANCED -> showOllamaUrlDialog()
+            else -> pushState()
         }
     }
 
-    private fun releaseModelsWait(result: String?) {
-        synchronized(modelsLock) {
-            modelsResult = result
-            modelsWaiting = false
-            modelsLock.notifyAll()
-        }
-    }
-
-    // Last lines of setup output, shown in the error dialog for diagnosis.
-    private val logTail = java.util.ArrayDeque<String>()
-    private fun remember(line: String) = synchronized(logTail) {
-        if (line.isBlank()) return@synchronized
-        logTail.addLast(line.take(200))
-        while (logTail.size > 25) logTail.removeFirst()
-    }
-
-    private fun openModels() = modelsLauncher.launch(Intent(this, ModelsActivity::class.java))
-
-    /** Called from the setup thread: open the models screen and wait for it. */
-    private fun awaitModelsScreen(): String? {
-        synchronized(modelsLock) { modelsWaiting = true; modelsResult = null }
-        runOnUiThread { openModels() }
-        synchronized(modelsLock) { while (modelsWaiting) modelsLock.wait() }
-        return modelsResult
-    }
+    // ── Lifecycle ──────────────────────────────────────────────────────────
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -106,22 +81,34 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        terminalProc?.destroy()
         serverManager.stopServer()
         OllamaManager.stop()
         stopService(Intent(this, CodexForegroundService::class.java))
+    }
+
+    @Deprecated("Use onBackPressedDispatcher")
+    override fun onBackPressed() {
+        val url = webView.url ?: ""
+        when {
+            webView.canGoBack() && !url.startsWith(DASHBOARD_URL) -> webView.goBack()
+            setupDone && !url.startsWith(DASHBOARD_URL) -> showDashboard()
+            else -> {
+                @Suppress("DEPRECATION")
+                super.onBackPressed()
+            }
+        }
     }
 
     private fun requestBatteryOptimizationExemption() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
         val pm = getSystemService(PowerManager::class.java) ?: return
         if (pm.isIgnoringBatteryOptimizations(packageName)) return
-
         try {
             @Suppress("BatteryLife")
-            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
                 data = Uri.parse("package:$packageName")
-            }
-            startActivity(intent)
+            })
         } catch (e: Exception) {
             Log.w(TAG, "Could not request battery optimization exemption: ${e.message}")
         }
@@ -129,21 +116,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun startForegroundService() {
         val intent = Intent(this, CodexForegroundService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
-        }
-    }
-
-    @Deprecated("Use onBackPressedDispatcher")
-    override fun onBackPressed() {
-        if (webView.canGoBack()) {
-            webView.goBack()
-        } else {
-            @Suppress("DEPRECATION")
-            super.onBackPressed()
-        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
     }
 
     @android.annotation.SuppressLint("SetJavaScriptEnabled")
@@ -152,24 +125,17 @@ class MainActivity : AppCompatActivity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
-            allowFileAccess = false
+            allowFileAccess = true // only for file:///android_asset pages
             setSupportZoom(false)
         }
-
-        webView.addJavascriptInterface(NativeBridge(), "AnyClawNative")
-
+        webView.addJavascriptInterface(Bridge(), "AnyClawNative")
         webView.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(
-                view: WebView,
-                url: String,
-            ): Boolean = false
-
+            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = false
             override fun onPageFinished(view: WebView, url: String) {
                 super.onPageFinished(view, url)
-                if (url.startsWith("http://127.0.0.1")) view.evaluateJavascript(MODEL_BUTTON_JS, null)
+                if (url.startsWith("http://127.0.0.1")) view.evaluateJavascript(HOME_BUTTON_JS, null)
             }
         }
-
         webView.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
                 Log.d(TAG, "[WebView] ${msg.sourceId()}:${msg.lineNumber()} ${msg.message()}")
@@ -178,261 +144,339 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ── One-time environment setup ───────────────────────────────────────────
+
     private fun startSetupFlow() {
         showLoading(true)
-        setStatus("Initializing…")
-
+        setStatus("Pornesc…")
         Thread {
             try {
                 runSetup()
+                setupDone = true
+                runOnUiThread { showDashboard() }
             } catch (e: Exception) {
                 Log.e(TAG, "Setup failed", e)
-                runOnUiThread {
-                    showError(e.message ?: "Unknown error")
-                }
+                runOnUiThread { showError(e.message ?: "Eroare necunoscută") }
             }
         }.start()
     }
 
     private fun runSetup() {
-        // Step 1: Extract bootstrap
         if (!BootstrapInstaller.isBootstrapInstalled(this)) {
-            updateStatus("Extracting environment…")
+            updateStatus("Extrag mediul Linux…")
             BootstrapInstaller.install(this) { msg -> updateStatus(msg) }
         }
-        updateStatus("Environment ready")
 
-        // Step 1b: Install proot (needed for dpkg/apt-get path remapping)
         if (!serverManager.isProotInstalled()) {
-            updateStatus("Installing proot…", "Needed for package management")
-            val prootOk = serverManager.installProot { msg -> updateDetail(msg) }
-            if (!prootOk) {
-                throw RuntimeException("Failed to install proot")
-            }
+            updateStatus("Instalez proot…")
+            if (!serverManager.installProot { updateDetail(it) }) throw RuntimeException("Failed to install proot")
         }
-        updateStatus("proot ready")
 
-        // Step 2: Install Node.js
         if (!serverManager.isNodeInstalled()) {
-            updateStatus("Installing Node.js (first run)…", "This may take a few minutes")
-            val nodeOk = serverManager.installNode { msg -> updateDetail(msg) }
-            if (!nodeOk) {
-                throw RuntimeException("Failed to install Node.js")
-            }
+            updateStatus("Instalez Node.js (prima pornire)…", "Poate dura câteva minute")
+            if (!serverManager.installNode { updateDetail(it) }) throw RuntimeException("Failed to install Node.js")
         }
-        updateStatus("Node.js ready", serverManager.nodeDiagnostics().replace('\n', ' '))
+        updateStatus("Node.js gata", serverManager.nodeDiagnostics().replace('\n', ' '))
 
-        // Step 2b: Install Python
         if (!serverManager.isPythonInstalled()) {
-            updateStatus("Installing Python…")
-            val pyOk = serverManager.installPython { msg -> updateDetail(msg) }
-            if (!pyOk) {
-                Log.w(TAG, "Python install failed — continuing without it")
-            }
+            updateStatus("Instalez Python…")
+            if (!serverManager.installPython { updateDetail(it) }) Log.w(TAG, "Python install failed")
         }
 
-        // Step 2c: Install bionic-compat.js (Android platform shim for Node.js)
         serverManager.ensureBionicCompat()
 
-        // Step 2d: Install OpenClaw
-        if (!serverManager.isOpenClawInstalled()) {
-            updateStatus("Installing build dependencies…")
-            serverManager.installOpenClawDeps { msg -> updateDetail(msg) }
-
-            updateStatus("Installing OpenClaw…", "This may take several minutes")
-            val openclawOk = serverManager.installOpenClaw { msg -> updateDetail(msg) }
-            if (!openclawOk) {
-                Log.w(TAG, "OpenClaw install failed — continuing without it")
-            } else {
-                updateStatus("OpenClaw installed")
-            }
+        // OpenClaw is big: try once automatically, later only from its card.
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        if (!serverManager.isOpenClawInstalled() && !prefs.getBoolean("openclaw_tried", false)) {
+            prefs.edit().putBoolean("openclaw_tried", true).apply()
+            installOpenClawNow()
         }
 
-        // Step 3: Install Codex CLI
         if (!serverManager.isCodexInstalled()) {
-            updateStatus("Installing Codex CLI…", "This may take a few minutes")
-            val codexOk = serverManager.installCodex { msg -> updateDetail(msg) }
-            if (!codexOk) {
-                throw RuntimeException("Failed to install Codex")
-            }
+            updateStatus("Instalez Codex…")
+            if (!serverManager.installCodex { updateDetail(it) }) throw RuntimeException("Failed to install Codex")
         }
-
-        // Ensure codex wrapper script exists
         serverManager.ensureCodexWrapperScript()
 
-        // Step 3a: Extract web UI from APK assets (every launch)
-        updateStatus("Updating web UI…")
-        serverManager.installServerBundle { msg -> updateDetail(msg) }
+        updateStatus("Actualizez interfața…")
+        serverManager.installServerBundle { updateDetail(it) }
 
-        // Step 3b: Install native platform binary
         if (!serverManager.isPlatformBinaryInstalled()) {
-            updateStatus("Installing Codex platform binary…")
-            val binOk = serverManager.installPlatformBinary { msg -> updateDetail(msg) }
-            if (!binOk) {
+            updateStatus("Instalez binarul Codex…")
+            if (!serverManager.installPlatformBinary { updateDetail(it) }) {
                 throw RuntimeException("Failed to install Codex platform binary")
             }
         }
-        updateStatus("Codex ready")
 
-        // Step 3b': Choose the model backend on first run (OpenAI or Ollama)
-        if (LlmSettings.provider(this) == null) {
-            updateStatus("Alege modelul AI…")
-            awaitModelSettingsDialog()
-        }
-
-        // Step 3c: Write full-access config and create default workspace
-        serverManager.ensureFullAccessConfig()
         serverManager.ensureDefaultWorkspace()
 
-        // Step 4: Start CONNECT proxy (needed for native binary DNS/TLS)
-        updateStatus("Starting network proxy…")
-        if (!serverManager.startProxy()) {
-            throw RuntimeException("Failed to start network proxy")
-        }
+        updateStatus("Pornesc proxy-ul de rețea…")
+        if (!serverManager.startProxy()) throw RuntimeException("Failed to start network proxy")
+    }
 
-        // Step 5/6 (Ollama): no OpenAI login — just check the Ollama server
-        if (LlmSettings.isOllama(this)) {
-            updateStatus("Pornesc Ollama…", LlmSettings.ollamaUrl(this))
-            if (!OllamaManager.ensureRunning(this) { msg -> updateDetail(msg) }) {
-                // External host down or engine failed: let the user fix it on the models screen.
-                if (awaitModelsScreen() == null) {
-                    throw RuntimeException("Ollama nu rulează la ${LlmSettings.ollamaUrl(this)}")
-                }
+    private fun installOpenClawNow(): Boolean {
+        updateStatus("Instalez dependențe OpenClaw…")
+        serverManager.installOpenClawDeps { updateDetail(it) }
+        updateStatus("Instalez OpenClaw…", "Poate dura câteva minute")
+        val ok = serverManager.installOpenClaw { updateDetail(it) }
+        if (!ok) Log.w(TAG, "OpenClaw install failed")
+        return ok
+    }
+
+    // ── Dashboard ──────────────────────────────────────────────────────────
+
+    private fun showDashboard() {
+        showLoading(false)
+        webView.visibility = View.VISIBLE
+        webView.loadUrl(DASHBOARD_URL)
+    }
+
+    private fun js(fn: String, payload: Any) {
+        val arg = JSONObject.quote(payload.toString())
+        runOnUiThread { webView.evaluateJavascript("window.AC && AC.$fn && AC.$fn(JSON.parse($arg))", null) }
+    }
+
+    private fun progress(agent: String, msg: String) {
+        remember("[$agent] $msg")
+        js("onProgress", JSONObject().put("agent", agent).put("msg", msg))
+    }
+
+    private fun stateJson(): JSONObject {
+        val c = LlmSettings.AGENT_CODEX
+        val o = LlmSettings.AGENT_OPENCLAW
+        val ollamaUrl = LlmSettings.ollamaUrl(this)
+        return JSONObject()
+            .put("busy", busyAgent ?: "")
+            .put("codex", JSONObject()
+                .put("running", serverManager.isRunning)
+                .put("provider", LlmSettings.agentProvider(this, c))
+                .put("model", LlmSettings.modelLabel(this, c)))
+            .put("openclaw", JSONObject()
+                .put("installed", serverManager.isOpenClawInstalled())
+                .put("running", serverManager.isOpenClawRunning())
+                .put("provider", LlmSettings.agentProvider(this, o))
+                .put("model", LlmSettings.modelLabel(this, o)))
+            .put("ollama", JSONObject()
+                .put("url", ollamaUrl)
+                .put("up", OllamaManager.isServerUp(ollamaUrl))
+                .put("model", LlmSettings.ollamaModel(this)))
+            .put("settings", JSONObject()
+                .put("hasOpenaiKey", LlmSettings.openaiKey(this).isNotBlank())
+                .put("hasOpenrouterKey", LlmSettings.openrouterKey(this).isNotBlank())
+                .put("openrouterModel", LlmSettings.openrouterModel(this))
+                .put("openaiModel", LlmSettings.openaiModel(this)))
+    }
+
+    private fun pushState() = Thread {
+        try { js("onState", stateJson()) } catch (e: Exception) { Log.w(TAG, "state: ${e.message}") }
+    }.start()
+
+    private fun bg(agent: String, block: () -> Unit) {
+        if (busyAgent != null) {
+            js("onError", JSONObject().put("agent", agent).put("message", "Așteaptă: ${busyAgent} pornește încă."))
+            return
+        }
+        busyAgent = agent
+        pushState()
+        Thread {
+            try {
+                block()
+            } catch (e: Exception) {
+                Log.e(TAG, "$agent failed", e)
+                val tail = synchronized(logTail) { logTail.toList().takeLast(8).joinToString("\n") }
+                js("onError", JSONObject().put("agent", agent).put("message", e.message ?: e.toString()).put("log", tail))
+            } finally {
+                busyAgent = null
+                pushState()
             }
-            while (true) {
-                val url = LlmSettings.ollamaUrl(this)
+        }.start()
+    }
+
+    /** Validates the provider for an agent and makes sure its backend is ready. */
+    private fun prepareProvider(agent: String, provider: String) {
+        LlmSettings.setAgentProvider(this, agent, provider)
+        when (provider) {
+            LlmSettings.P_OPENROUTER -> if (LlmSettings.openrouterKey(this).isBlank())
+                throw RuntimeException("Pune cheia OpenRouter în Setări provideri.")
+            LlmSettings.P_OPENAI_KEY -> if (LlmSettings.openaiKey(this).isBlank())
+                throw RuntimeException("Pune cheia OpenAI în Setări provideri.")
+            LlmSettings.P_OLLAMA -> {
+                progress(agent, "Pornesc Ollama…")
+                if (!OllamaManager.ensureRunning(this) { progress(agent, it) }) {
+                    throw RuntimeException("Ollama nu rulează la ${LlmSettings.ollamaUrl(this)}. Deschide „Modele locale”.")
+                }
                 val model = LlmSettings.ollamaModel(this)
-                val models = runCatching { LlmSettings.listOllamaModels(url) }.getOrDefault(emptyList())
-                if (models.any { it == model || it == "$model:latest" || it.removeSuffix(":latest") == model }) {
-                    updateStatus("Ollama OK", "$model @ $url")
-                    break
-                }
-                updateStatus("Alege și descarcă un model…")
-                if (awaitModelsScreen() == null) {
-                    throw RuntimeException("Niciun model activ. Apasă „Setări model” și descarcă unul.")
+                val models = LlmSettings.listOllamaModels(LlmSettings.ollamaUrl(this))
+                if (models.none { it == model || it == "$model:latest" || it.removeSuffix(":latest") == model }) {
+                    throw RuntimeException("Modelul „$model” nu e descărcat. Deschide „Modele locale” și descarcă-l sau activează altul.")
                 }
             }
-        } else {
-            runOpenAiAuthAndHealthCheck()
         }
-
-        startServicesAndShowUi()
     }
 
-    private fun runOpenAiAuthAndHealthCheck() {
-        // Step 5: Authenticate via `codex login`
-        updateStatus("Checking authentication…")
-        if (!serverManager.isLoggedIn()) {
-            updateStatus("Login required — opening browser…")
-            val authOk = serverManager.loginWithUrl(
-                onLoginUrl = { url ->
-                    runOnUiThread {
-                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                    }
-                },
-                onProgress = { msg -> updateDetail(msg) },
+    private fun startCodex(provider: String) = bg(LlmSettings.AGENT_CODEX) {
+        val a = LlmSettings.AGENT_CODEX
+        serverManager.stopCodexServer()
+        prepareProvider(a, provider)
+        serverManager.ensureFullAccessConfig()
+
+        if (provider == LlmSettings.P_OPENAI_LOGIN && !serverManager.isLoggedIn()) {
+            progress(a, "Autentificare ChatGPT – se deschide browserul…")
+            val ok = serverManager.loginWithUrl(
+                onLoginUrl = { url -> runOnUiThread { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } },
+                onProgress = { progress(a, it) },
             )
-            if (!authOk && !serverManager.isLoggedIn()) {
-                updateStatus("Browser login failed — enter API key manually")
-                val apiKey = requestApiKey()
-                if (apiKey.isBlank()) {
-                    throw RuntimeException("No API key provided")
-                }
-                val loginOk = serverManager.loginWithApiKey(apiKey)
-                if (!loginOk) {
-                    throw RuntimeException("Login failed — check your API key")
-                }
-            }
+            if (!ok && !serverManager.isLoggedIn()) throw RuntimeException("Autentificarea OpenAI nu a reușit.")
         }
-        updateStatus("Authenticated")
 
-        // Step 6: Health check
-        updateStatus("Verifying API access…", "Sending test message")
-        val healthOk = serverManager.healthCheck { msg -> updateDetail(msg) }
-        if (!healthOk) {
-            throw RuntimeException("API health check failed — Codex could not reach OpenAI")
-        }
-        updateStatus("API verified")
+        progress(a, "Pornesc Codex…")
+        if (!serverManager.startServer()) throw RuntimeException("Serverul Codex nu a pornit.")
+        if (!serverManager.waitForServer(timeoutMs = 90_000)) throw RuntimeException("Codex nu a răspuns la timp.")
+        progress(a, "Codex pornit")
+        runOnUiThread { webView.loadUrl("http://127.0.0.1:${CodexServerManager.SERVER_PORT}/") }
     }
 
-    private fun startServicesAndShowUi() {
-        // Step 7: Configure and start OpenClaw
-        if (serverManager.isOpenClawInstalled()) {
-            updateStatus("Configuring OpenClaw…")
-            serverManager.configureOpenClawAuth()
-
-            updateStatus("Starting OpenClaw gateway…")
-            serverManager.startOpenClawGateway()
-
-            updateStatus("Starting OpenClaw Control UI…")
-            serverManager.startOpenClawControlUiServer()
+    private fun startOpenClaw(provider: String) = bg(LlmSettings.AGENT_OPENCLAW) {
+        val a = LlmSettings.AGENT_OPENCLAW
+        if (!serverManager.isOpenClawInstalled()) {
+            progress(a, "Instalez OpenClaw (o singură dată)…")
+            serverManager.installOpenClawDeps { progress(a, it) }
+            val ok = serverManager.installOpenClaw { progress(a, it) }
+            if (!ok) throw RuntimeException("Instalarea OpenClaw a eșuat (npm).")
         }
-
-        // Step 8: Start web server
-        updateStatus("Starting server…")
-        val started = serverManager.startServer()
-        if (!started) {
-            throw RuntimeException("Failed to start server")
-        }
-
-        // Step 9: Wait for ready
-        updateStatus("Waiting for server…")
-        val ready = serverManager.waitForServer(timeoutMs = 90_000)
-        if (!ready) {
-            throw RuntimeException("Server did not start in time")
-        }
-
-        // Step 10: Show web UI
-        runOnUiThread {
-            showLoading(false)
-            webView.visibility = View.VISIBLE
-            webView.loadUrl("http://127.0.0.1:${CodexServerManager.SERVER_PORT}/")
-        }
+        serverManager.stopOpenClawServices()
+        prepareProvider(a, provider)
+        progress(a, "Configurez OpenClaw…")
+        serverManager.configureOpenClawAuth()
+        progress(a, "Pornesc gateway-ul…")
+        serverManager.startOpenClawGateway()
+        serverManager.startOpenClawControlUiServer()
+        if (!serverManager.isOpenClawRunning()) throw RuntimeException("Gateway-ul OpenClaw s-a oprit imediat.")
+        progress(a, "OpenClaw pornit")
     }
 
-    /**
-     * Fallback: prompt for API key if browser login fails.
-     */
-    private fun requestApiKey(): String {
-        var result = ""
-        val lock = Object()
+    /** JS interface for dashboard, terminal and the injected home button. */
+    inner class Bridge {
+        @JavascriptInterface fun refresh() = pushState()
 
-        runOnUiThread {
-            val input = EditText(this).apply {
-                hint = getString(R.string.api_key_hint)
-                setSingleLine(true)
+        @JavascriptInterface fun startAgent(agent: String, provider: String) {
+            if (provider !in LlmSettings.ALL_PROVIDERS) return
+            when (agent) {
+                LlmSettings.AGENT_CODEX -> startCodex(provider)
+                LlmSettings.AGENT_OPENCLAW -> startOpenClaw(provider)
             }
-            val padding = (24 * resources.displayMetrics.density).toInt()
-            val container = android.widget.FrameLayout(this).apply {
-                setPadding(padding, padding / 2, padding, 0)
-                addView(input)
-            }
-
-            AlertDialog.Builder(this)
-                .setTitle(R.string.api_key_title)
-                .setMessage(R.string.api_key_message)
-                .setView(container)
-                .setCancelable(false)
-                .setPositiveButton(R.string.ok) { _, _ ->
-                    result = input.text.toString().trim()
-                    synchronized(lock) { lock.notifyAll() }
-                }
-                .setNegativeButton(R.string.cancel) { _, _ ->
-                    synchronized(lock) { lock.notifyAll() }
-                }
-                .show()
         }
 
-        synchronized(lock) {
-            lock.wait(300_000)
+        @JavascriptInterface fun stopAgent(agent: String) {
+            Thread {
+                when (agent) {
+                    LlmSettings.AGENT_CODEX -> serverManager.stopCodexServer()
+                    LlmSettings.AGENT_OPENCLAW -> serverManager.stopOpenClawServices()
+                }
+                pushState()
+            }.start()
         }
-        return result
+
+        @JavascriptInterface fun openAgent(agent: String) = runOnUiThread {
+            when (agent) {
+                LlmSettings.AGENT_CODEX -> webView.loadUrl("http://127.0.0.1:${CodexServerManager.SERVER_PORT}/")
+                LlmSettings.AGENT_OPENCLAW -> webView.loadUrl("http://127.0.0.1:${CodexServerManager.OPENCLAW_CONTROL_UI_PORT}/")
+            }
+        }
+
+        @JavascriptInterface fun home() = runOnUiThread { showDashboard() }
+
+        @JavascriptInterface fun openModels() = runOnUiThread {
+            modelsLauncher.launch(Intent(this@MainActivity, ModelsActivity::class.java))
+        }
+
+        @JavascriptInterface fun openTerminal() = runOnUiThread { webView.loadUrl(TERMINAL_URL) }
+
+        @JavascriptInterface fun ollamaSettings() = runOnUiThread { showOllamaUrlDialog() }
+
+        @JavascriptInterface fun saveSettings(json: String) {
+            val j = JSONObject(json)
+            fun opt(k: String): String? = if (j.has(k)) j.optString(k) else null
+            LlmSettings.saveKeys(this@MainActivity, opt("openaiKey"), opt("openrouterKey"), opt("openrouterModel"), opt("openaiModel"))
+            pushState()
+        }
+
+        @JavascriptInterface fun lastLog(): String = synchronized(logTail) { logTail.joinToString("\n") }
+
+        // Terminal: run one command at a time in the Linux environment.
+        @JavascriptInterface fun termExec(cwd: String, command: String) {
+            if (terminalProc != null) return
+            Thread {
+                val paths = BootstrapInstaller.getPaths(this@MainActivity)
+                val dir = if (cwd.isBlank()) paths.homeDir else cwd
+                val script = "cd \"$dir\" 2>/dev/null || cd ~; $command\necho \"__ANYCLAW_CWD__\$(pwd)\""
+                val pb = ProcessBuilder("${paths.prefixDir}/bin/sh", "-c", script)
+                pb.environment().clear()
+                pb.environment().putAll(serverManager.buildEnvironment(paths))
+                pb.directory(java.io.File(paths.homeDir))
+                pb.redirectErrorStream(true)
+                try {
+                    val p = pb.start()
+                    terminalProc = p
+                    p.inputStream.bufferedReader().forEachLine { line ->
+                        if (line.startsWith("__ANYCLAW_CWD__")) {
+                            js("onTermCwd", JSONObject().put("cwd", line.removePrefix("__ANYCLAW_CWD__")))
+                        } else {
+                            js("onTermLine", JSONObject().put("line", line))
+                        }
+                    }
+                    js("onTermDone", JSONObject().put("code", p.waitFor()))
+                } catch (e: Exception) {
+                    js("onTermLine", JSONObject().put("line", "eroare: ${e.message}"))
+                    js("onTermDone", JSONObject().put("code", -1))
+                } finally {
+                    terminalProc = null
+                }
+            }.start()
+        }
+
+        @JavascriptInterface fun termCancel() { terminalProc?.destroy() }
     }
 
-    // ── UI helpers ──────────────────────────────────────────────────────────
+    private fun showOllamaUrlDialog() {
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val urlInput = EditText(this).apply {
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setText(LlmSettings.ollamaUrl(this@MainActivity))
+        }
+        val info = TextView(this).apply {
+            textSize = 12f
+            text = "http://127.0.0.1:11434 = Ollama integrat în aplicație. " +
+                "Pune IP-ul unui PC din Wi-Fi (ex. http://192.168.1.20:11434) dacă rulează acolo."
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(urlInput); addView(info)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Adresă Ollama")
+            .setView(box)
+            .setPositiveButton("Salvează") { _, _ ->
+                LlmSettings.saveOllama(this, urlInput.text.toString(), LlmSettings.ollamaModel(this), LlmSettings.ollamaContext(this))
+                pushState()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    // ── Loading / errors ─────────────────────────────────────────────────────
+
+    private val logTail = java.util.ArrayDeque<String>()
+    private fun remember(line: String) = synchronized(logTail) {
+        if (line.isBlank()) return@synchronized
+        logTail.addLast(line.take(200))
+        while (logTail.size > 40) logTail.removeFirst()
+    }
 
     private fun showError(message: String) {
-        val tail = synchronized(logTail) { logTail.joinToString("\n") }
+        val tail = synchronized(logTail) { logTail.toList().takeLast(25).joinToString("\n") }
         val text = TextView(this).apply {
             setTextIsSelectable(true)
             textSize = 12f
@@ -443,15 +487,8 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle(R.string.error_title)
             .setView(android.widget.ScrollView(this).apply { addView(text) })
-            .setPositiveButton(R.string.retry) { _, _ ->
-                startSetupFlow()
-            }
-            .setNeutralButton("Setări model") { _, _ ->
-                showModelSettingsDialog(cancelable = false) { startSetupFlow() }
-            }
-            .setNegativeButton(R.string.cancel) { _, _ ->
-                finish()
-            }
+            .setPositiveButton(R.string.retry) { _, _ -> startSetupFlow() }
+            .setNegativeButton(R.string.cancel) { _, _ -> finish() }
             .setCancelable(false)
             .show()
     }
@@ -482,158 +519,19 @@ class MainActivity : AppCompatActivity() {
             statusDetail.visibility = View.VISIBLE
         }
     }
-
-    // ── Model settings (OpenAI / Ollama) ─────────────────────────────────────
-
-    /** Called from the floating "⚙ Model" button inside the web UI. */
-    inner class NativeBridge {
-        @JavascriptInterface
-        fun openModelSettings() {
-            runOnUiThread { openModels() }
-        }
-
-        @JavascriptInterface
-        fun currentModelLabel(): String =
-            if (LlmSettings.isOllama(this@MainActivity)) "Ollama: " + LlmSettings.ollamaModel(this@MainActivity)
-            else "OpenAI"
-    }
-
-    private fun restartWithNewSettings() {
-        webView.visibility = View.GONE
-        showLoading(true)
-        setStatus("Repornesc cu noul model…")
-        Thread {
-            serverManager.stopServer()
-            runOnUiThread { startSetupFlow() }
-        }.start()
-    }
-
-    /** Blocks the setup thread until the user saves the dialog. */
-    private fun awaitModelSettingsDialog() {
-        val lock = Object()
-        var done = false
-        runOnUiThread {
-            showModelSettingsDialog(cancelable = false) {
-                synchronized(lock) { done = true; lock.notifyAll() }
-            }
-        }
-        synchronized(lock) { while (!done) lock.wait() }
-    }
-
-    private fun showModelSettingsDialog(cancelable: Boolean, onSaved: () -> Unit) {
-        val dp = resources.displayMetrics.density
-        val pad = (20 * dp).toInt()
-
-        val radioGroup = RadioGroup(this)
-        val rbOpenAi = RadioButton(this).apply { id = View.generateViewId(); text = "OpenAI (cont / cheie API)" }
-        val rbOllama = RadioButton(this).apply { id = View.generateViewId(); text = "Ollama – modele locale (recomandat)" }
-        radioGroup.addView(rbOpenAi)
-        radioGroup.addView(rbOllama)
-
-        val urlInput = EditText(this).apply {
-            hint = "Adresă Ollama (ex. http://127.0.0.1:11434)"
-            setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            setText(LlmSettings.ollamaUrl(this@MainActivity))
-        }
-        val modelInput = EditText(this).apply {
-            hint = "Model (ex. qwen2.5-coder:3b)"
-            setSingleLine(true)
-            setText(LlmSettings.ollamaModel(this@MainActivity))
-        }
-        val ctxInput = EditText(this).apply {
-            hint = "Context (tokeni)"
-            setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setText(LlmSettings.ollamaContext(this@MainActivity).toString())
-        }
-        val info = TextView(this).apply {
-            text = "Lasă adresa http://127.0.0.1:11434 ca să folosești Ollama integrat în aplicație " +
-                "(se instalează singur; modelele le descarci din ecranul Modele). " +
-                "Pune IP-ul unui PC din Wi-Fi dacă Ollama rulează acolo."
-            textSize = 12f
-        }
-        val pickBtn = Button(this).apply { text = "Caută modelele instalate" }
-        pickBtn.setOnClickListener {
-            val url = urlInput.text.toString()
-            pickBtn.isEnabled = false
-            pickBtn.text = "Caut…"
-            Thread {
-                val result = runCatching { LlmSettings.listOllamaModels(url) }
-                runOnUiThread {
-                    pickBtn.isEnabled = true
-                    pickBtn.text = "Caută modelele instalate"
-                    result.onSuccess { models ->
-                        if (models.isEmpty()) {
-                            AlertDialog.Builder(this).setTitle("Niciun model")
-                                .setMessage("Ollama merge, dar nu are modele.\nÎn Termux: ollama pull qwen2.5-coder:3b")
-                                .setPositiveButton(R.string.ok, null).show()
-                        } else {
-                            AlertDialog.Builder(this).setTitle("Alege modelul")
-                                .setItems(models.toTypedArray()) { _, i -> modelInput.setText(models[i]) }
-                                .show()
-                        }
-                    }.onFailure { e ->
-                        AlertDialog.Builder(this).setTitle("Ollama indisponibil")
-                            .setMessage(e.message).setPositiveButton(R.string.ok, null).show()
-                    }
-                }
-            }.start()
-        }
-
-        val ollamaSection = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(urlInput); addView(modelInput); addView(pickBtn); addView(ctxInput); addView(info)
-        }
-        radioGroup.setOnCheckedChangeListener { _, checkedId ->
-            ollamaSection.visibility = if (checkedId == rbOllama.id) View.VISIBLE else View.GONE
-        }
-        if (LlmSettings.provider(this) == LlmSettings.PROVIDER_OPENAI) rbOpenAi.isChecked = true
-        else rbOllama.isChecked = true
-
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad / 2, pad, 0)
-            addView(radioGroup); addView(ollamaSection)
-        }
-        val scroll = android.widget.ScrollView(this).apply { addView(container) }
-
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Model AI")
-            .setView(scroll)
-            .setCancelable(cancelable)
-            .setPositiveButton("Salvează", null)
-            .apply { if (cancelable) setNegativeButton(R.string.cancel, null) }
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                if (rbOpenAi.isChecked) {
-                    LlmSettings.saveOpenAi(this)
-                } else {
-                    val model = modelInput.text.toString().trim()
-                    if (model.isEmpty()) { modelInput.error = "Scrie numele modelului"; return@setOnClickListener }
-                    val ctx = ctxInput.text.toString().toIntOrNull() ?: LlmSettings.DEFAULT_CONTEXT
-                    LlmSettings.saveOllama(this, urlInput.text.toString(), model, ctx)
-                }
-                dialog.dismiss()
-                onSaved()
-            }
-        }
-        dialog.show()
-    }
 }
 
-/** Floating button injected into the web UI to open the model settings. */
-private const val MODEL_BUTTON_JS = """
+/** Floating button injected into agent web UIs to return to the AnyClaw home screen. */
+private const val HOME_BUTTON_JS = """
 (function () {
-  if (document.getElementById('anyclaw-model-btn')) return;
+  if (document.getElementById('anyclaw-home-btn')) return;
   var b = document.createElement('button');
-  b.id = 'anyclaw-model-btn';
-  b.textContent = '\u2699 ' + (window.AnyClawNative ? AnyClawNative.currentModelLabel() : 'Model');
+  b.id = 'anyclaw-home-btn';
+  b.textContent = '⌂ AnyClaw';
   b.style.cssText = 'position:fixed;right:12px;bottom:84px;z-index:2147483647;' +
-    'padding:8px 12px;border-radius:18px;border:1px solid #cbd5e1;background:#fff;' +
-    'color:#0f172a;font:13px system-ui,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.15);opacity:.9';
-  b.onclick = function () { AnyClawNative.openModelSettings(); };
+    'padding:8px 12px;border-radius:18px;border:1px solid #d6c3b5;background:#fff7f2;' +
+    'color:#3b2416;font:13px system-ui,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.15);opacity:.92';
+  b.onclick = function () { AnyClawNative.home(); };
   document.body.appendChild(b);
 })();
 """

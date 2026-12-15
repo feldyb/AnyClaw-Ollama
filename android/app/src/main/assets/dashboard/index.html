@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AnyClaw</title>
+<style>
+  :root { --bg:#fff7f3; --card:#f8ebe3; --card2:#fde3d3; --fg:#24150c; --mut:#6b5446; --acc:#8f4a00; --ok:#16a34a; --bad:#b91c1c; --line:#ead7ca; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#17110d; --card:#241a14; --card2:#3a2619; --fg:#f6e9df; --mut:#c2a998; --acc:#f59e0b; --ok:#4ade80; --bad:#f87171; --line:#3a2b21; }
+  }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.4 Georgia, "Noto Serif", serif; padding-bottom:40px; }
+  header { display:flex; justify-content:space-between; align-items:center; padding:22px 20px 14px; }
+  header h1 { margin:0; font-size:26px; } header .sub { color:var(--mut); font-size:15px; }
+  .icon-btn { border:0; background:none; color:var(--fg); font-size:26px; padding:6px; }
+  main { padding:0 16px; }
+  .card { background:var(--card); border-radius:22px; padding:18px; margin-bottom:14px; }
+  .hero .top { display:flex; align-items:center; gap:14px; }
+  .dot { width:54px; height:54px; border-radius:50%; background:radial-gradient(circle, #9ca3af 35%, #d1d5db 36%, transparent 70%); flex-shrink:0; }
+  .dot.on { background:radial-gradient(circle, var(--ok) 35%, rgba(34,197,94,.25) 36%, transparent 70%); }
+  .dot.busy { animation:pulse 1.2s infinite; background:radial-gradient(circle, var(--acc) 35%, rgba(245,158,11,.25) 36%, transparent 70%); }
+  @keyframes pulse { 50% { opacity:.45; } }
+  .hero h2 { margin:0; font-size:24px; } .meta { color:var(--mut); font-size:14px; }
+  .big { width:100%; margin-top:16px; border:0; border-radius:18px; padding:16px; font:600 18px system-ui,sans-serif; background:var(--acc); color:#fff; }
+  @media (prefers-color-scheme: dark) { .big { color:#1c1208; } }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+  .name { font-size:18px; }
+  .pill { border:0; border-radius:999px; padding:11px 20px; background:var(--card2); color:var(--fg); font:500 15px system-ui,sans-serif; }
+  .pill.pri { background:var(--acc); color:#fff; }
+  @media (prefers-color-scheme: dark) { .pill.pri { color:#1c1208; } }
+  .btns { display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
+  .prog { font:12px ui-monospace, monospace; color:var(--mut); margin-top:8px; white-space:pre-wrap; word-break:break-word; }
+  .err { color:var(--bad); font:13px system-ui,sans-serif; margin-top:8px; white-space:pre-wrap; }
+  .err details { color:var(--mut); margin-top:4px; }
+  .chev { font-size:22px; color:var(--mut); }
+  .link-card { display:flex; align-items:center; gap:14px; }
+  .link-card .ic { font-size:26px; width:34px; text-align:center; }
+  /* bottom sheet */
+  .scrim { position:fixed; inset:0; background:rgba(0,0,0,.4); display:none; z-index:10; }
+  .sheet { position:fixed; left:0; right:0; bottom:0; background:var(--bg); border-radius:22px 22px 0 0; padding:18px 18px 26px; z-index:11; display:none; max-height:88vh; overflow:auto; font-family:system-ui,sans-serif; }
+  .sheet h3 { margin:0 0 12px; font:600 19px Georgia, serif; }
+  .opt { display:block; background:var(--card); border:2px solid transparent; border-radius:16px; padding:12px 14px; margin-bottom:10px; }
+  .opt.sel { border-color:var(--acc); }
+  .opt .t { font-weight:600; } .opt .d { color:var(--mut); font-size:13px; margin-top:2px; }
+  .opt .extra { margin-top:10px; display:none; } .opt.sel .extra { display:block; }
+  label.f { display:block; font-size:13px; color:var(--mut); margin:8px 0 4px; }
+  input { width:100%; font:15px system-ui,sans-serif; padding:10px; border-radius:10px; border:1px solid var(--line); background:var(--bg); color:var(--fg); }
+  .sheet .actions { display:flex; gap:10px; margin-top:12px; }
+  .sheet .actions button { flex:1; }
+  .hint { font-size:12px; color:var(--mut); margin-top:6px; }
+</style>
+</head>
+<body>
+<header>
+  <div><h1>AnyClaw</h1><div class="sub">Agenți AI · modele locale</div></div>
+  <button class="icon-btn" onclick="openSettings()" aria-label="Setări">⚙︎</button>
+</header>
+<main>
+  <section class="card hero" id="codexCard">
+    <div class="top">
+      <div class="dot" id="codexDot"></div>
+      <div style="flex:1"><h2 id="codexTitle">Codex</h2><div class="meta" id="codexMeta">Agent de programare</div></div>
+    </div>
+    <button class="big" id="codexBig" onclick="codexMain()">▶ Pornește Codex</button>
+    <div class="btns" style="margin-top:10px" id="codexExtra"></div>
+    <div class="prog" id="codexProg"></div>
+    <div class="err" id="codexErr"></div>
+  </section>
+
+  <section class="card" id="openclawCard">
+    <div class="row">
+      <div><div class="name">OpenClaw Gateway</div><div class="meta" id="openclawMeta">Oprit</div></div>
+      <div class="btns" id="openclawBtns"></div>
+    </div>
+    <div class="prog" id="openclawProg"></div>
+    <div class="err" id="openclawErr"></div>
+  </section>
+
+  <section class="card">
+    <div class="row">
+      <div><div class="name">Modele locale (Ollama)</div><div class="meta" id="ollamaMeta">—</div></div>
+      <div class="btns"><button class="pill pri" onclick="AnyClawNative.openModels()">Deschide</button></div>
+    </div>
+  </section>
+
+  <section class="card link-card" onclick="AnyClawNative.openTerminal()">
+    <div class="ic">⌨︎</div>
+    <div style="flex:1"><div class="name">Terminal</div><div class="meta">Shell în mediul Linux al aplicației</div></div>
+    <div class="chev">›</div>
+  </section>
+
+  <section class="card link-card" onclick="openSettings()">
+    <div class="ic">🔑</div>
+    <div style="flex:1"><div class="name">Provideri și chei API</div><div class="meta" id="keysMeta">OpenAI, OpenRouter, adresă Ollama</div></div>
+    <div class="chev">›</div>
+  </section>
+</main>
+
+<div class="scrim" id="scrim" onclick="closeSheets()"></div>
+
+<!-- Provider picker -->
+<div class="sheet" id="pickSheet">
+  <h3 id="pickTitle">Pornește cu…</h3>
+  <div id="pickOpts"></div>
+  <div class="actions">
+    <button class="pill" onclick="closeSheets()">Anulează</button>
+    <button class="pill pri" onclick="confirmStart()">Pornește</button>
+  </div>
+</div>
+
+<!-- Settings -->
+<div class="sheet" id="setSheet">
+  <h3>Provideri și chei API</h3>
+  <label class="f">Cheie OpenAI (sk-…)</label>
+  <input id="sOpenaiKey" type="password" placeholder="lasă gol ca să păstrezi cheia salvată" autocomplete="off">
+  <label class="f">Model OpenAI</label>
+  <input id="sOpenaiModel" autocapitalize="off">
+  <label class="f">Cheie OpenRouter (sk-or-…)</label>
+  <input id="sOrKey" type="password" placeholder="lasă gol ca să păstrezi cheia salvată" autocomplete="off">
+  <label class="f">Model OpenRouter</label>
+  <input id="sOrModel" autocapitalize="off" placeholder="ex. qwen/qwen3-coder">
+  <div class="hint">Cheile se păstrează doar pe telefon, în datele private ale aplicației.</div>
+  <div class="actions">
+    <button class="pill" onclick="AnyClawNative.ollamaSettings()">Adresă Ollama…</button>
+  </div>
+  <div class="actions">
+    <button class="pill" onclick="closeSheets()">Închide</button>
+    <button class="pill pri" onclick="saveSettings()">Salvează</button>
+  </div>
+</div>
+
+<script>
+const PROVIDERS = {
+  'ollama':       { t:'Ollama – model local', d:'Rulează pe telefon, fără internet după descărcare.' },
+  'openai-login': { t:'OpenAI – cont ChatGPT', d:'Autentificare în browser (doar prima dată).' },
+  'openai-key':   { t:'OpenAI – cheie API', d:'Plătești per utilizare din contul OpenAI.' },
+  'openrouter':   { t:'OpenRouter', d:'Sute de modele cu o singură cheie (inclusiv gratuite).' },
+};
+const AGENT_NAME = { codex:'Codex', openclaw:'OpenClaw' };
+let S = null, pickAgent = null, pickSel = null;
+const prog = { codex:'', openclaw:'' }, errs = { codex:null, openclaw:null };
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+window.AC = {
+  onState(s) { S = s; render(); },
+  onProgress(p) { prog[p.agent] = p.msg; errs[p.agent] = null; render(); },
+  onError(e) { errs[e.agent] = e; prog[e.agent] = ''; render(); },
+};
+
+function providerLine(a) {
+  const x = S[a];
+  return `${PROVIDERS[x.provider]?.t || x.provider} · ${x.model}`;
+}
+
+function render() {
+  if (!S) return;
+  const busy = S.busy;
+  // Codex
+  const c = S.codex, cBusy = busy === 'codex';
+  $('codexDot').className = 'dot' + (cBusy ? ' busy' : c.running ? ' on' : '');
+  $('codexTitle').textContent = cBusy ? 'Codex pornește…' : c.running ? 'Codex pornit' : 'Codex oprit';
+  $('codexMeta').textContent = providerLine('codex');
+  $('codexBig').textContent = c.running ? '↗ Deschide Codex' : '▶ Pornește Codex';
+  $('codexBig').disabled = cBusy;
+  $('codexExtra').innerHTML = c.running
+    ? `<button class="pill" onclick="pick('codex')">Schimbă providerul</button><button class="pill" onclick="AnyClawNative.stopAgent('codex')">Oprește</button>` : '';
+  $('codexProg').textContent = cBusy ? prog.codex : '';
+  $('codexErr').innerHTML = errHtml('codex');
+
+  // OpenClaw
+  const o = S.openclaw, oBusy = busy === 'openclaw';
+  $('openclawMeta').textContent = (oBusy ? 'Pornește… · ' : o.running ? 'Pornit · ' : o.installed ? 'Oprit · ' : 'Neinstalat · ') + providerLine('openclaw');
+  $('openclawBtns').innerHTML = oBusy ? `<button class="pill" disabled>…</button>`
+    : o.running ? `<button class="pill pri" onclick="AnyClawNative.openAgent('openclaw')">Deschide</button><button class="pill" onclick="AnyClawNative.stopAgent('openclaw')">Stop</button>`
+    : `<button class="pill pri" onclick="pick('openclaw')">${o.installed ? 'Start' : 'Instalează'}</button>`;
+  $('openclawProg').textContent = oBusy ? prog.openclaw : '';
+  $('openclawErr').innerHTML = errHtml('openclaw');
+
+  // Ollama
+  $('ollamaMeta').textContent = (S.ollama.up ? 'Pornit' : 'Oprit') + ' · model activ: ' + S.ollama.model;
+  const st = S.settings;
+  $('keysMeta').textContent = `OpenAI ${st.hasOpenaiKey ? '✓' : '—'} · OpenRouter ${st.hasOpenrouterKey ? '✓' : '—'}`;
+}
+
+function errHtml(a) {
+  const e = errs[a]; if (!e) return '';
+  return esc(e.message) + (e.log ? `<details><summary>Jurnal</summary>${esc(e.log)}</details>` : '');
+}
+
+function codexMain() { if (S && S.codex.running) AnyClawNative.openAgent('codex'); else pick('codex'); }
+
+function pick(agent) {
+  pickAgent = agent; pickSel = S[agent].provider;
+  $('pickTitle').textContent = `Pornește ${AGENT_NAME[agent]} cu…`;
+  renderPick();
+  show('pickSheet');
+}
+
+function renderPick() {
+  const st = S.settings;
+  $('pickOpts').innerHTML = Object.entries(PROVIDERS).map(([id, p]) => {
+    let extra = '';
+    if (id === 'ollama') extra = `<div class="hint">Model activ: <b>${esc(S.ollama.model)}</b> · Ollama ${S.ollama.up ? 'pornit' : 'oprit (pornește automat)'}</div>
+        <button class="pill" style="margin-top:8px" onclick="event.stopPropagation();closeSheets();AnyClawNative.openModels()">Alege / descarcă model</button>`;
+    if (id === 'openai-key') extra = st.hasOpenaiKey ? `<div class="hint">Cheie salvată ✓ · model ${esc(st.openaiModel)}</div>`
+        : `<label class="f">Cheie OpenAI</label><input id="pkOpenai" type="password" onclick="event.stopPropagation()">`;
+    if (id === 'openrouter') extra = (st.hasOpenrouterKey ? `<div class="hint">Cheie salvată ✓</div>`
+        : `<label class="f">Cheie OpenRouter</label><input id="pkOr" type="password" onclick="event.stopPropagation()">`) +
+        `<label class="f">Model</label><input id="pkOrModel" value="${esc(st.openrouterModel)}" autocapitalize="off" onclick="event.stopPropagation()">`;
+    if (id === 'openai-login' && pickAgent === 'openclaw') extra = `<div class="hint">Folosește autentificarea făcută în Codex.</div>`;
+    return `<div class="opt ${pickSel === id ? 'sel' : ''}" onclick="pickSel='${id}';renderPick()">
+      <div class="t">${p.t}</div><div class="d">${p.d}</div><div class="extra">${extra}</div></div>`;
+  }).join('');
+}
+
+function confirmStart() {
+  const upd = {};
+  const k1 = $('pkOpenai'), k2 = $('pkOr'), m2 = $('pkOrModel');
+  if (pickSel === 'openai-key' && k1 && k1.value.trim()) upd.openaiKey = k1.value.trim();
+  if (pickSel === 'openrouter') {
+    if (k2 && k2.value.trim()) upd.openrouterKey = k2.value.trim();
+    if (m2 && m2.value.trim()) upd.openrouterModel = m2.value.trim();
+  }
+  if (Object.keys(upd).length) AnyClawNative.saveSettings(JSON.stringify(upd));
+  errs[pickAgent] = null; prog[pickAgent] = 'Pregătesc…';
+  closeSheets();
+  AnyClawNative.startAgent(pickAgent, pickSel);
+}
+
+function openSettings() {
+  if (!S) return;
+  $('sOpenaiKey').value = ''; $('sOrKey').value = '';
+  $('sOpenaiModel').value = S.settings.openaiModel;
+  $('sOrModel').value = S.settings.openrouterModel;
+  show('setSheet');
+}
+function saveSettings() {
+  const u = { openaiModel: $('sOpenaiModel').value, openrouterModel: $('sOrModel').value };
+  if ($('sOpenaiKey').value.trim()) u.openaiKey = $('sOpenaiKey').value.trim();
+  if ($('sOrKey').value.trim()) u.openrouterKey = $('sOrKey').value.trim();
+  AnyClawNative.saveSettings(JSON.stringify(u));
+  closeSheets();
+}
+
+function show(id) { $('scrim').style.display = 'block'; $(id).style.display = 'block'; }
+function closeSheets() { ['scrim','pickSheet','setSheet'].forEach(i => $(i).style.display = 'none'); }
+
+AnyClawNative.refresh();
+setInterval(() => AnyClawNative.refresh(), 4000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) AnyClawNative.refresh(); });
+</script>
+</body>
+</html>

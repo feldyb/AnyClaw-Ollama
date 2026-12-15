@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Terminal</title>
+<style>
+  * { box-sizing:border-box; }
+  body { margin:0; background:#0c0a09; color:#e7e5e4; font:13px/1.45 ui-monospace, "Roboto Mono", monospace; display:flex; flex-direction:column; height:100vh; }
+  header { display:flex; align-items:center; gap:8px; padding:10px 12px; background:#1c1917; border-bottom:1px solid #292524; }
+  header button { background:#292524; color:#e7e5e4; border:0; border-radius:8px; padding:7px 11px; font:13px system-ui,sans-serif; }
+  #cwd { flex:1; color:#a8a29e; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #out { flex:1; overflow:auto; padding:10px 12px; white-space:pre-wrap; word-break:break-all; }
+  .cmd { color:#fbbf24; } .sys { color:#78716c; }
+  form { display:flex; gap:6px; padding:8px; background:#1c1917; border-top:1px solid #292524; }
+  input { flex:1; min-width:0; background:#0c0a09; color:#e7e5e4; border:1px solid #44403c; border-radius:8px; padding:10px; font:inherit; }
+  form button { background:#b45309; color:#fff; border:0; border-radius:8px; padding:0 14px; font:600 14px system-ui,sans-serif; }
+  .keys { display:flex; gap:6px; padding:0 8px 8px; background:#1c1917; overflow-x:auto; }
+  .keys button { background:#292524; color:#d6d3d1; border:0; border-radius:6px; padding:6px 10px; font:12px ui-monospace,monospace; white-space:nowrap; }
+</style>
+</head>
+<body>
+<header>
+  <button onclick="AnyClawNative.home()">⌂</button>
+  <div id="cwd">~</div>
+  <button id="stop" onclick="AnyClawNative.termCancel()" disabled>Stop</button>
+  <button onclick="out.textContent=''">Șterge</button>
+</header>
+<div id="out"><span class="sys">Shell în mediul Linux al AnyClaw. O comandă pe rând (nu e interactiv).
+Exemple: ls · node -v · ollama list · cd codex && git status
+</span></div>
+<form id="f">
+  <input id="in" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="comandă…">
+  <button>▶</button>
+</form>
+<div class="keys" id="keys"></div>
+<script>
+const out = document.getElementById('out'), inp = document.getElementById('in');
+let cwd = '', running = false, hist = [], hi = 0;
+try { hist = JSON.parse(localStorage.getItem('anyclaw-hist') || '[]'); } catch (e) {}
+hi = hist.length;
+const QUICK = ['ls -la', 'pwd', 'cd ..', 'node -v', 'ollama list', 'ollama ps', 'df -h $HOME', 'cat ~/.codex/config.toml', 'tail -50 ~/ollama.log'];
+document.getElementById('keys').innerHTML = QUICK.map(q => `<button>${q}</button>`).join('');
+document.getElementById('keys').onclick = e => { if (e.target.tagName === 'BUTTON') { inp.value = e.target.textContent; inp.focus(); } };
+
+function add(text, cls) {
+  const s = document.createElement('span'); if (cls) s.className = cls;
+  s.textContent = text + '\n'; out.appendChild(s);
+  while (out.childNodes.length > 3000) out.removeChild(out.firstChild);
+  out.scrollTop = out.scrollHeight;
+}
+function setRunning(r) { running = r; document.getElementById('stop').disabled = !r; }
+
+window.AC = {
+  onTermLine(o) { add(o.line); },
+  onTermCwd(o) { cwd = o.cwd; document.getElementById('cwd').textContent = cwd.replace(/^.*\/files\/home/, '~'); },
+  onTermDone(o) { if (o.code) add(`[cod ieșire ${o.code}]`, 'sys'); setRunning(false); },
+};
+
+document.getElementById('f').onsubmit = e => {
+  e.preventDefault();
+  const c = inp.value.trim(); if (!c || running) return;
+  hist.push(c); hist = hist.slice(-100); hi = hist.length;
+  try { localStorage.setItem('anyclaw-hist', JSON.stringify(hist)); } catch (e) {}
+  if (c === 'clear') { out.textContent = ''; inp.value = ''; return; }
+  add('$ ' + c, 'cmd'); inp.value = ''; setRunning(true);
+  AnyClawNative.termExec(cwd, c);
+};
+inp.addEventListener('keydown', e => {
+  if (e.key === 'ArrowUp' && hi > 0) { inp.value = hist[--hi]; e.preventDefault(); }
+  if (e.key === 'ArrowDown') { hi = Math.min(hist.length, hi + 1); inp.value = hist[hi] || ''; e.preventDefault(); }
+});
+</script>
+</body>
+</html>

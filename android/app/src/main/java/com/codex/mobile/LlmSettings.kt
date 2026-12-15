@@ -40,6 +40,62 @@ object LlmSettings {
 
     fun ollamaContext(ctx: Context): Int = prefs(ctx).getInt(K_CTX, DEFAULT_CONTEXT)
 
+    // ── Per-agent provider ("codex", "openclaw") ──────────────────────────
+    const val AGENT_CODEX = "codex"
+    const val AGENT_OPENCLAW = "openclaw"
+
+    /** ollama | openai-login | openai-key | openrouter */
+    const val P_OLLAMA = "ollama"
+    const val P_OPENAI_LOGIN = "openai-login"
+    const val P_OPENAI_KEY = "openai-key"
+    const val P_OPENROUTER = "openrouter"
+    val ALL_PROVIDERS = listOf(P_OLLAMA, P_OPENAI_LOGIN, P_OPENAI_KEY, P_OPENROUTER)
+
+    const val DEFAULT_OPENROUTER_MODEL = "qwen/qwen3-coder"
+    const val DEFAULT_OPENAI_MODEL = "gpt-5.1-codex-mini"
+
+    fun agentProvider(ctx: Context, agent: String): String {
+        val v = prefs(ctx).getString("provider_$agent", null)
+        if (v != null && v in ALL_PROVIDERS) return v
+        // Migrate the old single choice.
+        return when (provider(ctx)) {
+            PROVIDER_OPENAI -> P_OPENAI_LOGIN
+            else -> P_OLLAMA
+        }
+    }
+
+    fun setAgentProvider(ctx: Context, agent: String, p: String) {
+        require(p in ALL_PROVIDERS)
+        prefs(ctx).edit().putString("provider_$agent", p).apply()
+    }
+
+    fun usesOllama(ctx: Context, agent: String) = agentProvider(ctx, agent) == P_OLLAMA
+    fun anyUsesOllama(ctx: Context) = usesOllama(ctx, AGENT_CODEX) || usesOllama(ctx, AGENT_OPENCLAW)
+
+    fun openaiKey(ctx: Context) = prefs(ctx).getString("openai_key", "") ?: ""
+    fun openrouterKey(ctx: Context) = prefs(ctx).getString("openrouter_key", "") ?: ""
+    fun openrouterModel(ctx: Context) =
+        (prefs(ctx).getString("openrouter_model", "") ?: "").ifBlank { DEFAULT_OPENROUTER_MODEL }
+    fun openaiModel(ctx: Context) =
+        (prefs(ctx).getString("openai_model", "") ?: "").ifBlank { DEFAULT_OPENAI_MODEL }
+
+    fun saveKeys(ctx: Context, openaiKey: String?, openrouterKey: String?, openrouterModel: String?, openaiModel: String?) {
+        val e = prefs(ctx).edit()
+        openaiKey?.let { e.putString("openai_key", it.trim()) }
+        openrouterKey?.let { e.putString("openrouter_key", it.trim()) }
+        openrouterModel?.let { e.putString("openrouter_model", it.trim()) }
+        openaiModel?.let { e.putString("openai_model", it.trim()) }
+        e.apply()
+    }
+
+    /** Model label shown on the dashboard for an agent. */
+    fun modelLabel(ctx: Context, agent: String): String = when (agentProvider(ctx, agent)) {
+        P_OLLAMA -> ollamaModel(ctx)
+        P_OPENROUTER -> openrouterModel(ctx)
+        P_OPENAI_KEY -> openaiModel(ctx)
+        else -> if (agent == AGENT_CODEX) "implicit (cont ChatGPT)" else "openai-codex/gpt-5.3-codex"
+    }
+
     fun saveOpenAi(ctx: Context) {
         prefs(ctx).edit().putString(K_PROVIDER, PROVIDER_OPENAI).apply()
     }

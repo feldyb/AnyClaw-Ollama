@@ -767,7 +767,7 @@ H3
             |  }
             |}
         """.trimMargin()
-        configFile.writeText(applyOllamaToOpenClawJson(configJson))
+        configFile.writeText(applyProviderToOpenClawJson(configJson))
         Log.i(TAG, "Wrote OpenClaw config to $configFile")
 
         // Copy the Codex access_token into OpenClaw's auth-profiles.json.
@@ -1438,6 +1438,19 @@ WEOF
         Log.i(TAG, "Server stopped")
     }
 
+    private fun alive(p: Process?): Boolean = try { p?.exitValue(); false } catch (_: IllegalThreadStateException) { true }
+
+    fun isOpenClawRunning(): Boolean = alive(openClawGatewayProcess)
+
+    /** Stop only the Codex web server (keeps proxy and OpenClaw). */
+    fun stopCodexServer() {
+        val proc = serverProcess ?: return
+        serverProcess = null
+        try { proc.destroy(); proc.waitFor() } catch (_: Exception) { }
+    }
+
+    fun stopOpenClawServices() = stopOpenClaw()
+
     private fun stopOpenClaw() {
         openClawGatewayProcess?.destroy()
         openClawGatewayProcess = null
@@ -1482,8 +1495,25 @@ WEOF
      * make it the default model. OpenClaw uses Ollama's native /api/chat API,
      * so the base URL must NOT end in /v1.
      */
+    private fun applyProviderToOpenClawJson(json: String): String {
+        val agent = LlmSettings.AGENT_OPENCLAW
+        when (LlmSettings.agentProvider(context, agent)) {
+            LlmSettings.P_OPENROUTER, LlmSettings.P_OPENAI_KEY -> {
+                val root = org.json.JSONObject(json)
+                val ref = if (LlmSettings.agentProvider(context, agent) == LlmSettings.P_OPENROUTER)
+                    "openrouter/" + LlmSettings.openrouterModel(context)
+                else "openai/" + LlmSettings.openaiModel(context)
+                root.getJSONObject("agents").getJSONObject("defaults")
+                    .getJSONObject("model").put("primary", ref)
+                Log.i(TAG, "OpenClaw model: $ref")
+                return root.toString(2)
+            }
+            LlmSettings.P_OLLAMA -> return applyOllamaToOpenClawJson(json)
+            else -> return json
+        }
+    }
+
     private fun applyOllamaToOpenClawJson(json: String): String {
-        if (!LlmSettings.isOllama(context)) return json
         val url = LlmSettings.ollamaUrl(context)
         val model = LlmSettings.ollamaModel(context)
         val ctx = LlmSettings.ollamaContext(context)
@@ -1526,7 +1556,25 @@ WEOF
             |sandbox_mode = "danger-full-access"
         """.trimMargin().trim() + "\n"
 
-        if (LlmSettings.isOllama(context)) {
+        val codexProvider = LlmSettings.agentProvider(context, LlmSettings.AGENT_CODEX)
+        if (codexProvider == LlmSettings.P_OPENROUTER || codexProvider == LlmSettings.P_OPENAI_KEY) {
+            val isOr = codexProvider == LlmSettings.P_OPENROUTER
+            val toml = base + """
+                |model = "${if (isOr) LlmSettings.openrouterModel(context) else LlmSettings.openaiModel(context)}"
+                |model_provider = "${if (isOr) "openrouter" else "openai-key"}"
+                |
+                |[model_providers.${if (isOr) "openrouter" else "openai-key"}]
+                |name = "${if (isOr) "OpenRouter" else "OpenAI (cheie API)"}"
+                |base_url = "${if (isOr) "https://openrouter.ai/api/v1" else "https://api.openai.com/v1"}"
+                |env_key = "${if (isOr) "OPENROUTER_API_KEY" else "OPENAI_API_KEY"}"
+                |wire_api = "responses"
+            """.trimMargin() + "\n"
+            configFile.writeText(toml)
+            Log.i(TAG, "Wrote $codexProvider Codex config")
+            return
+        }
+
+        if (codexProvider == LlmSettings.P_OLLAMA) {
             val url = LlmSettings.ollamaUrl(context)
             val model = LlmSettings.ollamaModel(context)
             val ollamaToml = base + """
@@ -1549,7 +1597,7 @@ WEOF
         val desired = base
         if (configFile.exists()) {
             val current = configFile.readText()
-            if (current.contains("model_provider = \"ollama-local\"")) {
+            if (current.contains("model_provider =")) {
                 // Switching back from Ollama to OpenAI: drop the Ollama settings.
                 configFile.writeText(desired)
                 return
@@ -1569,7 +1617,7 @@ WEOF
     /** Loopback plus the Ollama host (e.g. a PC on the LAN) bypass the proxy. */
     private fun noProxyList(): String {
         val hosts = mutableListOf("127.0.0.1", "localhost", "::1")
-        if (LlmSettings.isOllama(context)) {
+        if (LlmSettings.anyUsesOllama(context)) {
             try {
                 Uri.parse(LlmSettings.ollamaUrl(context)).host?.let { if (it !in hosts) hosts += it }
             } catch (_: Exception) { }
@@ -1614,6 +1662,9 @@ WEOF
             // Local Ollama must bypass the CONNECT proxy used for OpenAI.
             "NO_PROXY" to noProxyList(),
             "no_proxy" to noProxyList(),
+        ) + listOfNotNull(
+            LlmSettings.openaiKey(context).takeIf { it.isNotBlank() }?.let { "OPENAI_API_KEY" to it },
+            LlmSettings.openrouterKey(context).takeIf { it.isNotBlank() }?.let { "OPENROUTER_API_KEY" to it },
         )
     }
 }

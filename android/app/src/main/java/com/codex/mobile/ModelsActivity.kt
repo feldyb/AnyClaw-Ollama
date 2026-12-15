@@ -66,7 +66,7 @@ class ModelsActivity : AppCompatActivity() {
             .put("engineInstalled", OllamaManager.isInstalled(this))
             .put("serverUp", up)
             .put("provider", LlmSettings.provider(this) ?: "")
-            .put("activeModel", if (LlmSettings.isOllama(this)) LlmSettings.ollamaModel(this) else "")
+            .put("activeModel", LlmSettings.ollamaModel(this))
             .put("ctx", LlmSettings.ollamaContext(this))
         if (up) s.put("installed", OllamaManager.listInstalled(url))
         return s
