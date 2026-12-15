@@ -331,7 +331,16 @@ class MainActivity : AppCompatActivity() {
 
         progress(a, "Pornesc Codex…")
         if (!serverManager.startServer()) throw RuntimeException("Serverul Codex nu a pornit.")
-        if (!serverManager.waitForServer(timeoutMs = 90_000)) throw RuntimeException("Codex nu a răspuns la timp.")
+        val deadline = System.currentTimeMillis() + 90_000
+        while (!serverManager.waitForServer(timeoutMs = 3_000)) {
+            if (!serverManager.isRunning) {
+                throw RuntimeException("Serverul Codex s-a oprit:\n" + serverManager.serverLogTail())
+            }
+            if (System.currentTimeMillis() > deadline) {
+                throw RuntimeException("Codex nu a răspuns la timp:\n" + serverManager.serverLogTail())
+            }
+            serverManager.serverLogTail(1).takeIf { it.isNotBlank() }?.let { progress(a, it) }
+        }
         progress(a, "Codex pornit")
         runOnUiThread { webView.loadUrl("http://127.0.0.1:${CodexServerManager.SERVER_PORT}/") }
     }

@@ -128,7 +128,8 @@ function listenWithFallback(server: ReturnType<typeof createServer>, startPort: 
 
 async function startServer(options: { port: string; password: string | boolean }) {
   const codexCommand = ensureTermuxCodexInstalled() ?? resolveCodexCommand()
-  if (!hasCodexAuth() && codexCommand) {
+  // AnyClaw: providers like Ollama/OpenRouter need no ChatGPT login.
+  if (!hasCodexAuth() && codexCommand && !process.env.CODEX_SKIP_LOGIN) {
     console.log('\nCodex is not logged in. Starting `codex login`...\n')
     runOrFail(codexCommand, ['login'], 'Codex login')
   }

@@ -27,6 +27,10 @@ class CodexServerManager(private val context: Context) {
     }
 
     private var serverProcess: Process? = null
+    private val serverLog = java.util.ArrayDeque<String>()
+
+    /** Last lines printed by the Codex web server (for error messages). */
+    fun serverLogTail(n: Int = 12): String = synchronized(serverLog) { serverLog.toList().takeLast(n).joinToString("\n") }
     private var proxyProcess: Process? = null
     private var openClawGatewayProcess: Process? = null
     private var openClawControlUiProcess: Process? = null
@@ -1362,6 +1366,10 @@ WEOF
             return false
         }
 
+        if (LlmSettings.agentProvider(context, LlmSettings.AGENT_CODEX) != LlmSettings.P_OPENAI_LOGIN) {
+            env["CODEX_SKIP_LOGIN"] = "1"
+        }
+
         val shell = "${paths.prefixDir}/bin/sh"
         val command = "exec node $serverScript --port $SERVER_PORT --no-password"
 
@@ -1373,6 +1381,7 @@ WEOF
         pb.directory(File(paths.homeDir))
         pb.redirectErrorStream(true)
 
+        synchronized(serverLog) { serverLog.clear() }
         val proc = pb.start()
         serverProcess = proc
 
@@ -1381,6 +1390,10 @@ WEOF
             var line = reader.readLine()
             while (line != null) {
                 Log.d(TAG, "[server] $line")
+                synchronized(serverLog) {
+                    serverLog.addLast(line.take(200))
+                    while (serverLog.size > 30) serverLog.removeFirst()
+                }
                 line = reader.readLine()
             }
             Log.i(TAG, "Server process exited with code: ${proc.waitFor()}")
