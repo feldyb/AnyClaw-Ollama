@@ -176,6 +176,9 @@ class MainActivity : AppCompatActivity() {
             updateStatus("Instalez Node.js (prima pornire)…", "Poate dura câteva minute")
             if (!serverManager.installNode { updateDetail(it) }) throw RuntimeException("Failed to install Node.js")
         }
+        if (!serverManager.repairNodeIfBroken { updateDetail(it) }) {
+            throw RuntimeException("Node.js nu pornește pe acest telefon:\n" + serverManager.nodeDiagnostics())
+        }
         updateStatus("Node.js gata", serverManager.nodeDiagnostics().replace('\n', ' '))
 
         if (!serverManager.isPythonInstalled()) {

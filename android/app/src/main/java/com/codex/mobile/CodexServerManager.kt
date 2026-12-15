@@ -24,6 +24,10 @@ class CodexServerManager(private val context: Context) {
         private const val CODEX_VERSION = "0.104.0"
         const val OPENCLAW_GATEWAY_PORT = 18789
         const val OPENCLAW_CONTROL_UI_PORT = 19001
+
+        /** nodejs-lts plus its runtime deps in the current Termux repo. */
+        const val NODE_RUNTIME_PKGS =
+            "openssl openssl3 ca-certificates zlib libc++ c-ares libicu libsqlite nodejs-lts npm"
     }
 
     private var serverProcess: Process? = null
@@ -93,6 +97,55 @@ class CodexServerManager(private val context: Context) {
         return File(paths.prefixDir, "bin/proot").exists()
     }
 
+    /**
+     * Download Termux packages with apt and extract them into the prefix
+     * (the app has no working dpkg database, so no real `apt install`).
+     * Existing files are overwritten; old sonames stay, so tools linked
+     * against them keep working.
+     */
+    fun installTermuxPackages(pkgs: String, onProgress: (String) -> Unit): Int {
+        val prefix = BootstrapInstaller.getPaths(context).prefixDir
+        val termuxPrefix = "/data/data/com.termux/files/usr"
+        val cmd = """
+            mkdir -p $prefix/tmp/_pk && cd $prefix/tmp/_pk && rm -rf ./* &&
+            apt-get update --allow-insecure-repositories 2>&1;
+            apt-get download --allow-unauthenticated $pkgs 2>&1;
+            mkdir -p _stage &&
+            for deb in *.deb; do
+                [ -f "${'$'}deb" ] && echo "Extrag ${'$'}deb" && dpkg-deb -x "${'$'}deb" _stage/ 2>&1
+            done;
+            if [ -d "_stage$termuxPrefix" ]; then
+                cp -a _stage$termuxPrefix/* "$prefix/" 2>&1
+            elif [ -d "_stage/usr" ]; then
+                cp -a _stage/usr/* "$prefix/" 2>&1
+            fi;
+            cd $prefix/tmp && rm -rf _pk;
+            chmod 700 "$prefix/bin/node" 2>/dev/null; true
+        """.trimIndent()
+        return runInPrefix(cmd, onOutput = onProgress)
+    }
+
+    /** True if `node -v` actually runs (catches missing shared libraries). */
+    fun nodeRuns(): Boolean {
+        val out = runCapture("node -v 2>&1")
+        return out.trim().startsWith("v") && !out.contains("CANNOT LINK")
+    }
+
+    /**
+     * Node from the current Termux repo may need newer libraries than the
+     * bootstrap has (e.g. libcrypto.so.4 from OpenSSL 4). Reinstall node with
+     * all its runtime dependencies when it fails to start.
+     */
+    fun repairNodeIfBroken(onProgress: (String) -> Unit): Boolean {
+        if (!isNodeInstalled() || nodeRuns()) return true
+        onProgress("Node.js nu pornește – instalez bibliotecile lipsă…")
+        onProgress(runCapture("node -v 2>&1").take(200))
+        installTermuxPackages(NODE_RUNTIME_PKGS, onProgress)
+        val ok = nodeRuns()
+        onProgress(if (ok) "Node.js reparat: " + runCapture("node -v 2>&1") else "Node.js tot nu pornește")
+        return ok
+    }
+
     /** Diagnostic line for the setup log: does node actually run here? */
     fun nodeDiagnostics(): String =
         runCapture("node -v 2>&1; node -e \"console.log('npm:'+require('fs').existsSync(process.execPath+'/../../lib/node_modules/npm/bin/npm-cli.js'))\" 2>&1")
@@ -132,7 +185,7 @@ class CodexServerManager(private val context: Context) {
         val downloadCmd = """
             cd $prefix/tmp &&
             apt-get update --allow-insecure-repositories 2>&1;
-            apt-get download --allow-unauthenticated c-ares libicu libsqlite nodejs-lts npm 2>&1
+            apt-get download --allow-unauthenticated $NODE_RUNTIME_PKGS 2>&1
         """.trimIndent()
 
         val dlCode = runInPrefix(downloadCmd, onOutput = { onProgress(it) })
