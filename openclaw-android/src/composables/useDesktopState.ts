@@ -2329,7 +2329,34 @@ export function useDesktopState() {
     activeTurnIdByThreadId.value = {}
   }
 
+  // AnyClaw: App.vue expects these (newer upstream UI); minimal safe versions
+  // so the thread view does not crash with "undefined.length".
+  const isRollingBack = ref(false)
+  const queuedMessagesByThread = ref<Record<string, Array<{ id: string; text: string }>>>({})
+  const selectedThreadQueuedMessages = computed(() =>
+    queuedMessagesByThread.value[selectedThreadId.value] ?? [],
+  )
+  function removeQueuedMessage(id: string): void {
+    const tid = selectedThreadId.value
+    const list = queuedMessagesByThread.value[tid] ?? []
+    queuedMessagesByThread.value = { ...queuedMessagesByThread.value, [tid]: list.filter((m) => m.id !== id) }
+  }
+  function steerQueuedMessage(id: string): void {
+    const tid = selectedThreadId.value
+    const msg = (queuedMessagesByThread.value[tid] ?? []).find((m) => m.id === id)
+    removeQueuedMessage(id)
+    if (msg) void sendMessageToSelectedThread(msg.text)
+  }
+  async function rollbackSelectedThread(_turnIndex?: number): Promise<void> {
+    console.warn('rollback is not supported in this build')
+  }
+
   return {
+    isRollingBack,
+    selectedThreadQueuedMessages,
+    removeQueuedMessage,
+    steerQueuedMessage,
+    rollbackSelectedThread,
     projectGroups,
     projectDisplayNameById,
     selectedThread,
