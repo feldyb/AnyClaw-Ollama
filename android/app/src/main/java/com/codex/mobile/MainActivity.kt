@@ -56,11 +56,24 @@ class MainActivity : AppCompatActivity() {
     ) { res ->
         when (res.data?.getStringExtra(ModelsActivity.EXTRA_RESULT)) {
             ModelsActivity.RESULT_ADVANCED -> showOllamaUrlDialog()
+            ModelsActivity.RESULT_ACTIVATED -> useActivatedModel()
             else -> pushState()
         }
     }
 
     private val fileChooser = WebFileChooser(this)
+
+    /**
+     * A model was activated in "Modele locale": preselect Ollama for Codex and
+     * stop a running Codex, which would otherwise keep the previous model.
+     */
+    private fun useActivatedModel() {
+        LlmSettings.setAgentProvider(this, LlmSettings.AGENT_CODEX, LlmSettings.P_OLLAMA)
+        Thread {
+            serverManager.stopCodexServer()
+            pushState()
+        }.start()
+    }
 
     // ── Lifecycle ──────────────────────────────────────────────────────────
 

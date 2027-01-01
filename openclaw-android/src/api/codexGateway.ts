@@ -20,6 +20,8 @@ import type { UiMessage, UiProjectGroup } from '../types/codex'
 
 type CurrentModelConfig = {
   model: string
+  /** Empty for the built-in OpenAI provider. */
+  customProvider: string
   reasoningEffort: ReasoningEffort | ''
 }
 
@@ -226,7 +228,8 @@ export async function getCurrentModelConfig(): Promise<CurrentModelConfig> {
   const payload = await callRpc<ConfigReadResponse>('config/read', {})
   const model = payload.config.model ?? ''
   const reasoningEffort = normalizeReasoningEffort(payload.config.model_reasoning_effort)
-  return { model, reasoningEffort }
+  const provider = payload.config.model_provider ?? ''
+  return { model, customProvider: provider === 'openai' ? '' : provider, reasoningEffort }
 }
 
 function normalizeWorkspaceRootsState(payload: unknown): WorkspaceRootsState {

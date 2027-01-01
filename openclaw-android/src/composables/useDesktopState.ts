@@ -693,7 +693,16 @@ export function useDesktopState() {
     return [`Model: ${modelLabel}`, `Thinking: ${effortLabel}`]
   }
 
-  function applyModelPreferences(modelIds: string[], currentConfig: { model: string; reasoningEffort: ReasoningEffort | '' }): void {
+  function applyModelPreferences(
+    listedModelIds: string[],
+    currentConfig: { model: string; customProvider: string; reasoningEffort: ReasoningEffort | '' },
+  ): void {
+    // model/list only knows OpenAI models. With another provider (Ollama,
+    // OpenRouter...) those do not exist, so offer the configured model instead.
+    const { model, customProvider } = currentConfig
+    const modelIds = customProvider && model
+      ? [model]
+      : model && !listedModelIds.includes(model) ? [model, ...listedModelIds] : listedModelIds
     availableModelIds.value = modelIds
 
     const hasSelectedModel = selectedModelId.value.length > 0 && modelIds.includes(selectedModelId.value)
