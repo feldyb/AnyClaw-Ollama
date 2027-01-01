@@ -53,6 +53,7 @@
           @keydown.enter.exact.prevent="onSubmit('steer')"
           @input="onInputChange"
           @keydown="onInputKeydown"
+          @paste="onPaste"
         />
         <ComposerSkillPicker
           :skills="skillOptions"
@@ -409,6 +410,14 @@ function addFiles(files: FileList | null): void {
     }
     reader.readAsDataURL(file)
   }
+}
+
+function onPaste(event: ClipboardEvent): void {
+  const files = event.clipboardData?.files
+  // Rich text can carry a picture of itself; keep the text then.
+  if (!files?.length || event.clipboardData?.getData('text/plain')) return
+  event.preventDefault()
+  addFiles(files)
 }
 
 function clearInputValue(inputRefEl: HTMLInputElement | null): void {
