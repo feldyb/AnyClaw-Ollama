@@ -561,11 +561,19 @@ private const val HOME_BUTTON_JS = """
   if (document.getElementById('anyclaw-home-btn')) return;
   var b = document.createElement('button');
   b.id = 'anyclaw-home-btn';
-  b.textContent = '⌂ AnyClaw';
-  b.style.cssText = 'position:fixed;right:12px;bottom:84px;z-index:2147483647;' +
+  // Codex: small button in the header, clear of the message box.
+  var codex = location.port === '18923';
+  b.textContent = codex ? '⌂' : '⌂ AnyClaw';
+  b.setAttribute('aria-label', 'AnyClaw');
+  b.style.cssText = 'position:fixed;right:12px;' + (codex ? 'top:14px;' : 'bottom:84px;') + 'z-index:2147483647;' +
     'padding:8px 12px;border-radius:18px;border:1px solid #d6c3b5;background:#fff7f2;' +
     'color:#3b2416;font:13px system-ui,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.15);opacity:.92';
   b.onclick = function () { AnyClawNative.home(); };
   document.body.appendChild(b);
+  if (codex) {
+    var s = document.createElement('style');
+    s.textContent = '.content-header{padding-right:64px !important}';
+    document.head.appendChild(s);
+  }
 })();
 """

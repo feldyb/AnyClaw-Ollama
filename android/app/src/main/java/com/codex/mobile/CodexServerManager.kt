@@ -1643,10 +1643,17 @@ WEOF
         if (codexProvider == LlmSettings.P_OLLAMA) {
             val url = LlmSettings.ollamaUrl(context)
             val model = LlmSettings.ollamaModel(context)
+            // The stock Codex prompt alone is ~5000 tokens: too much for a phone model.
+            val instructions = File(configDir, "local-instructions.md")
+            context.assets.open("codex-local-instructions.md").use { input ->
+                instructions.outputStream().use { input.copyTo(it) }
+            }
             val ollamaToml = base + """
                 |model = "$model"
                 |model_provider = "ollama-local"
                 |model_context_window = ${LlmSettings.ollamaContext(context)}
+                |model_instructions_file = "${instructions.absolutePath}"
+                |web_search = "disabled"
                 |
                 |[model_providers.ollama-local]
                 |name = "Ollama (local)"

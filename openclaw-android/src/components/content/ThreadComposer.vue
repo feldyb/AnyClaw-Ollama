@@ -106,7 +106,7 @@
         </div>
 
         <ComposerDropdown
-          class="thread-composer-control"
+          class="thread-composer-control thread-composer-control--model"
           :model-value="selectedModel"
           :options="modelOptions"
           placeholder="Model"
@@ -596,7 +596,7 @@ watch(
 }
 
 .thread-composer-controls {
-  @apply mt-3 flex items-center gap-4;
+  @apply mt-3 flex items-center gap-2 sm:gap-4;
 }
 
 .thread-composer-attach {
@@ -619,8 +619,12 @@ watch(
   @apply shrink-0;
 }
 
+.thread-composer-control--model {
+  @apply min-w-0 shrink;
+}
+
 .thread-composer-actions {
-  @apply ml-auto flex items-center gap-2;
+  @apply ml-auto flex shrink-0 items-center gap-2;
 }
 
 .thread-composer-mic {

@@ -19,6 +19,9 @@ object LlmSettings {
     const val DEFAULT_OLLAMA_MODEL = "qwen2.5-coder:3b"
     const val DEFAULT_CONTEXT = 8192
 
+    /** Agents send several thousand tokens before the first message. */
+    const val MIN_CONTEXT = 8192
+
     private const val PREFS = "llm_settings"
     private const val K_PROVIDER = "provider"
     private const val K_URL = "ollama_url"
@@ -38,7 +41,8 @@ object LlmSettings {
     fun ollamaModel(ctx: Context): String =
         prefs(ctx).getString(K_MODEL, DEFAULT_OLLAMA_MODEL) ?: DEFAULT_OLLAMA_MODEL
 
-    fun ollamaContext(ctx: Context): Int = prefs(ctx).getInt(K_CTX, DEFAULT_CONTEXT)
+    fun ollamaContext(ctx: Context): Int =
+        prefs(ctx).getInt(K_CTX, DEFAULT_CONTEXT).coerceAtLeast(MIN_CONTEXT)
 
     // ── Per-agent provider ("codex", "openclaw") ──────────────────────────
     const val AGENT_CODEX = "codex"
@@ -105,7 +109,7 @@ object LlmSettings {
             .putString(K_PROVIDER, PROVIDER_OLLAMA)
             .putString(K_URL, normalizeUrl(url))
             .putString(K_MODEL, model.trim())
-            .putInt(K_CTX, contextTokens.coerceIn(2048, 131072))
+            .putInt(K_CTX, contextTokens.coerceIn(MIN_CONTEXT, 131072))
             .apply()
     }
 

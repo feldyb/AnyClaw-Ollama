@@ -22,6 +22,8 @@ object OllamaManager {
     const val LOCAL_URL = "http://127.0.0.1:11434"
 
     @Volatile private var serveProcess: Process? = null
+    /** Context size our running server was started with. */
+    @Volatile private var serveContext = 0
     @Volatile private var activePull: HttpURLConnection? = null
 
     private fun bin(ctx: Context) = File(BootstrapInstaller.getPaths(ctx).prefixDir, "bin/ollama")
@@ -70,12 +72,38 @@ object OllamaManager {
         c.disconnect(); ok
     } catch (_: Exception) { false }
 
-    /** Start `ollama serve` if it is ours to run and not already up. */
+    /**
+     * Kill every Ollama process of this app, including one that outlived a
+     * previous app run. Other apps' processes (e.g. Termux) are not visible here.
+     */
+    private fun killOwnServers() {
+        stop()
+        File("/proc").listFiles { f -> f.name.all(Char::isDigit) }?.forEach { dir ->
+            val cmd = try { File(dir, "cmdline").readText().split('\u0000') } catch (_: Exception) { return@forEach }
+            if (cmd.first().endsWith("/ollama") && cmd.drop(1).any { it == "serve" || it == "runner" }) {
+                android.os.Process.killProcess(dir.name.toInt())
+            }
+        }
+    }
+
+    /**
+     * Start `ollama serve` if it is ours to run. The context size is fixed when
+     * the server starts, so restart it when the chosen size is different.
+     */
     @Synchronized
     fun ensureRunning(ctx: Context, onProgress: (String) -> Unit = {}): Boolean {
         val url = LlmSettings.ollamaUrl(ctx)
-        if (isServerUp(url)) return true
-        if (!usesBuiltIn(ctx)) return false
+        if (!usesBuiltIn(ctx)) return isServerUp(url)
+        val contextTokens = LlmSettings.ollamaContext(ctx)
+        if (isServerUp(url)) {
+            if (serveProcess != null && serveContext == contextTokens) return true
+            killOwnServers()
+            for (i in 1..20) {
+                if (!isServerUp(url)) break
+                Thread.sleep(250)
+            }
+            if (isServerUp(url)) return true // another app's server, not ours to restart
+        }
         if (!isInstalled(ctx) && !install(ctx, onProgress)) return false
 
         onProgress("Pornesc Ollama…")
@@ -83,6 +111,11 @@ object OllamaManager {
         val env = CodexServerManager(ctx).buildEnvironment(paths).toMutableMap()
         env["OLLAMA_HOST"] = "127.0.0.1:11434"
         env["OLLAMA_MODELS"] = File(paths.homeDir, ".ollama/models").absolutePath
+        // Without this Ollama uses 4096 and rejects the agents' requests.
+        env["OLLAMA_CONTEXT_LENGTH"] = contextTokens.toString()
+        // Half the memory for the context, so larger sizes fit on a phone.
+        env["OLLAMA_FLASH_ATTENTION"] = "1"
+        env["OLLAMA_KV_CACHE_TYPE"] = "q8_0"
         env["OLLAMA_KEEP_ALIVE"] = "15m"
         env["OLLAMA_NUM_PARALLEL"] = "1"
         env["OLLAMA_MAX_LOADED_MODELS"] = "1"
@@ -95,6 +128,7 @@ object OllamaManager {
         pb.redirectErrorStream(true)
         pb.redirectOutput(File(paths.homeDir, "ollama.log"))
         serveProcess = pb.start()
+        serveContext = contextTokens
 
         repeat(40) {
             Thread.sleep(500)
