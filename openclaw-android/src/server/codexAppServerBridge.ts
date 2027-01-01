@@ -3,6 +3,7 @@ import { mkdtemp, readFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
+import { saveUpload } from './uploads.js'
 
 const prefixBin = process.env.PREFIX ? join(process.env.PREFIX, 'bin') : ''
 const shellPath = prefixBin ? join(prefixBin, 'sh') : '/bin/sh'
@@ -538,6 +539,17 @@ export function createCodexBridgeMiddleware(): CodexBridgeMiddleware {
 
         const result = await appServer.rpc(body.method, body.params ?? null)
         setJson(res, 200, { result })
+        return
+      }
+
+      if (req.method === 'POST' && url.pathname === '/codex-api/uploads') {
+        // A non-simple content type makes browsers block other sites (CORS preflight).
+        if (req.headers['content-type'] !== 'application/octet-stream') {
+          setJson(res, 415, { error: 'Expected application/octet-stream' })
+          return
+        }
+        const path = await saveUpload(req, url.searchParams.get('name') ?? '')
+        setJson(res, 200, { path })
         return
       }
 

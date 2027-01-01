@@ -11,6 +11,7 @@ import android.util.Log
 import android.view.View
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -58,6 +59,8 @@ class MainActivity : AppCompatActivity() {
             else -> pushState()
         }
     }
+
+    private val fileChooser = WebFileChooser(this)
 
     // ── Lifecycle ──────────────────────────────────────────────────────────
 
@@ -141,6 +144,12 @@ class MainActivity : AppCompatActivity() {
                 Log.d(TAG, "[WebView] ${msg.sourceId()}:${msg.lineNumber()} ${msg.message()}")
                 return true
             }
+
+            override fun onShowFileChooser(
+                view: WebView,
+                callback: ValueCallback<Array<Uri>>,
+                params: WebChromeClient.FileChooserParams
+            ): Boolean = fileChooser.show(callback, params)
         }
     }
 

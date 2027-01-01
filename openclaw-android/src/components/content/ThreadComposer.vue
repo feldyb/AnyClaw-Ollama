@@ -1,6 +1,20 @@
 <template>
   <form class="thread-composer" @submit.prevent="onSubmit('steer')">
     <div class="thread-composer-shell" :class="{ 'thread-composer-shell--no-top-radius': hasQueueAbove }">
+      <div v-if="selectedFiles.length > 0" class="thread-composer-files">
+        <div
+          v-for="file in selectedFiles"
+          :key="file.id"
+          class="thread-composer-file"
+          :class="{ 'thread-composer-file--error': file.error }"
+        >
+          <span class="thread-composer-file-name">{{ file.name }}</span>
+          <span v-if="file.error">– {{ file.error }}</span>
+          <span v-else-if="!file.path">– se încarcă…</span>
+          <button type="button" :aria-label="`Remove ${file.name}`" @click="removeFile(file.id)">×</button>
+        </div>
+      </div>
+
       <div v-if="selectedImages.length > 0" class="thread-composer-attachments">
         <div v-for="image in selectedImages" :key="image.id" class="thread-composer-attachment">
           <img class="thread-composer-attachment-image" :src="image.url" :alt="image.name || 'Selected image'" />
@@ -69,7 +83,15 @@
               :disabled="isInteractionDisabled"
               @click="triggerPhotoLibrary"
             >
-              Add photos & files
+              Add photos
+            </button>
+            <button
+              class="thread-composer-attach-item"
+              type="button"
+              :disabled="isInteractionDisabled"
+              @click="triggerFilePicker"
+            >
+              Add files
             </button>
             <button
               class="thread-composer-attach-item"
@@ -165,6 +187,14 @@
       @change="onPhotoLibraryChange"
     />
     <input
+      ref="filePickerInputRef"
+      class="thread-composer-hidden-input"
+      type="file"
+      multiple
+      :disabled="isInteractionDisabled"
+      @change="onPhotoLibraryChange"
+    />
+    <input
       ref="cameraCaptureInputRef"
       class="thread-composer-hidden-input"
       type="file"
@@ -221,7 +251,15 @@ type SelectedImage = {
   url: string
 }
 
+type SelectedFile = {
+  id: string
+  name: string
+  path: string
+  error: string
+}
+
 const draft = ref('')
+const selectedFiles = ref<SelectedFile[]>([])
 const selectedImages = ref<SelectedImage[]>([])
 const selectedSkills = ref<SkillItem[]>([])
 
@@ -230,6 +268,7 @@ const { state: dictationState, isSupported: isDictationSupported, startRecording
 })
 const attachMenuRootRef = ref<HTMLElement | null>(null)
 const photoLibraryInputRef = ref<HTMLInputElement | null>(null)
+const filePickerInputRef = ref<HTMLInputElement | null>(null)
 const cameraCaptureInputRef = ref<HTMLInputElement | null>(null)
 const inputRef = ref<HTMLInputElement | null>(null)
 const isAttachMenuOpen = ref(false)
@@ -257,10 +296,13 @@ const skillDropdownOptions = computed(() =>
   })),
 )
 
+const uploadedFiles = computed(() => selectedFiles.value.filter((file) => file.path))
+
 const canSubmit = computed(() => {
   if (props.disabled) return false
   if (!props.activeThreadId) return false
-  return draft.value.trim().length > 0 || selectedImages.value.length > 0
+  if (selectedFiles.value.some((file) => !file.path && !file.error)) return false
+  return draft.value.trim().length > 0 || selectedImages.value.length > 0 || uploadedFiles.value.length > 0
 })
 const isInteractionDisabled = computed(() => props.disabled || !props.activeThreadId)
 
@@ -269,8 +311,9 @@ const placeholderText = computed(() =>
 )
 
 function onSubmit(mode: 'steer' | 'queue' = 'steer'): void {
-  const text = draft.value.trim()
   if (!canSubmit.value) return
+  const fileList = uploadedFiles.value.map((file) => `- ${file.path}`).join('\n')
+  const text = [draft.value.trim(), fileList && `Fișiere atașate:\n${fileList}`].filter(Boolean).join('\n\n')
   emit('submit', {
     text,
     imageUrls: selectedImages.value.map((image) => image.url),
@@ -279,6 +322,7 @@ function onSubmit(mode: 'steer' | 'queue' = 'steer'): void {
   })
   draft.value = ''
   selectedImages.value = []
+  selectedFiles.value = []
   selectedSkills.value = []
   isAttachMenuOpen.value = false
   isSlashMenuOpen.value = false
@@ -306,12 +350,41 @@ function triggerPhotoLibrary(): void {
   photoLibraryInputRef.value?.click()
 }
 
+function triggerFilePicker(): void {
+  filePickerInputRef.value?.click()
+}
+
 function triggerCameraCapture(): void {
   cameraCaptureInputRef.value?.click()
 }
 
 function removeImage(id: string): void {
   selectedImages.value = selectedImages.value.filter((image) => image.id !== id)
+}
+
+function removeFile(id: string): void {
+  selectedFiles.value = selectedFiles.value.filter((file) => file.id !== id)
+}
+
+async function uploadFile(file: File): Promise<void> {
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  selectedFiles.value.push({ id, name: file.name, path: '', error: '' })
+  let path = ''
+  let error = ''
+  try {
+    const response = await fetch(`/codex-api/uploads?name=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    })
+    const body = (await response.json()) as { path?: string; error?: string }
+    path = response.ok ? (body.path ?? '') : ''
+    if (!path) error = body.error || 'nu s-a putut încărca'
+  } catch {
+    error = 'nu s-a putut încărca'
+  }
+  const entry = selectedFiles.value.find((item) => item.id === id)
+  if (entry) Object.assign(entry, { path, error })
 }
 
 function removeSkill(path: string): void {
@@ -321,7 +394,10 @@ function removeSkill(path: string): void {
 function addFiles(files: FileList | null): void {
   if (!files || files.length === 0) return
   for (const file of Array.from(files)) {
-    if (!file.type.startsWith('image/')) continue
+    if (!file.type.startsWith('image/')) {
+      void uploadFile(file)
+      continue
+    }
     const reader = new FileReader()
     reader.onload = () => {
       if (typeof reader.result !== 'string') return
@@ -423,6 +499,7 @@ watch(
   () => {
     draft.value = ''
     selectedImages.value = []
+    selectedFiles.value = []
     selectedSkills.value = []
     isAttachMenuOpen.value = false
     isSlashMenuOpen.value = false
@@ -443,6 +520,22 @@ watch(
 
 .thread-composer-shell--no-top-radius {
   @apply rounded-t-none border-t-0;
+}
+
+.thread-composer-files {
+  @apply mb-2 flex flex-wrap gap-2 text-xs text-zinc-700;
+}
+
+.thread-composer-file {
+  @apply flex max-w-full items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2 py-1;
+}
+
+.thread-composer-file--error {
+  @apply border-red-300 text-red-700;
+}
+
+.thread-composer-file-name {
+  @apply truncate;
 }
 
 .thread-composer-attachments {
